@@ -33,6 +33,35 @@ function button(label, className, handler, symbol = '') {
   return element;
 }
 
+async function copyPrompt(prompt) {
+  try {
+    if (globalThis.navigator?.clipboard?.writeText) {
+      await globalThis.navigator.clipboard.writeText(prompt);
+      return true;
+    }
+  } catch {
+    // The browser can deny Clipboard API access even when it is available.
+  }
+  // Support local-network HTTP sessions, where navigator.clipboard may be absent.
+  if (typeof document.execCommand !== 'function') return false;
+  const focused = document.activeElement;
+  const field = document.createElement('textarea');
+  field.value = prompt;
+  field.readOnly = true;
+  field.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+  document.body.append(field);
+  try {
+    field.select();
+    field.setSelectionRange(0, field.value.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    focused?.focus({ preventScroll: true });
+  }
+}
+
 function promptDetails(prompt) {
   const details = document.createElement('details');
   details.className = 'stia-prompt';
@@ -40,7 +69,17 @@ function promptDetails(prompt) {
   summary.textContent = '◉  查看提示词';
   const text = document.createElement('pre');
   text.textContent = prompt;
-  details.append(summary, text);
+  const tools = document.createElement('div');
+  tools.className = 'stia-prompt__tools';
+  const status = document.createElement('span');
+  status.className = 'stia-muted';
+  status.setAttribute('role', 'status');
+  const copy = button('一键复制', 'stia-button--ghost', async () => {
+    status.textContent = '';
+    status.textContent = await copyPrompt(text.textContent) ? '已复制' : '复制失败，请长按或选中文字复制';
+  });
+  tools.append(status, copy);
+  details.append(summary, tools, text);
   return details;
 }
 

@@ -1927,13 +1927,26 @@
   font-size: 13px;
 }
 
+.stia-prompt__tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.stia-prompt__tools > button {
+  flex: none;
+  min-height: 44px;
+}
+
 /* 排在卡片最后时，提示词折叠条贴底通栏。 */
 .stia-card__body > .stia-prompt:last-child {
   margin: 0 -14px -14px;
   border-top: 1px solid var(--stia-border-subtle);
 }
 
-.stia-card__body > .stia-prompt:last-child summary {
+.stia-card__body > .stia-prompt:last-child :is(summary, .stia-prompt__tools) {
   padding: 0 14px;
 }
 
