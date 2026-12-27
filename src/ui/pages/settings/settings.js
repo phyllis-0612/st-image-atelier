@@ -199,6 +199,9 @@ export function createToolPanel({ api, store, notify }) {
   const usingLatent = () => usingMoss() && isLatentUrl(baseUrl.value) && api.mode() === 'direct';
   const latentSteps = select([4, 5, 6, 7, 8].map(n => [String(n), n + ' 步']));
   const latentStepsField = field('Latent 步数', latentSteps);
+  const latentBridge = input('checkbox');
+  const latentBridgeField = field('酒馆代取', latentBridge);
+  latentBridgeField.classList.add('stia-field--check');
   const latentResolution = select([
     ['928x1536', '竖图 · 928 × 1536'],
     ['1024x1024', '方图 · 1024 × 1024'],
@@ -261,7 +264,7 @@ export function createToolPanel({ api, store, notify }) {
   Object.assign(mossScale, { min: '0', max: '10', step: 'any', placeholder: '大于 1 时负向提示词生效' });
   mossGrid.append(field('负向提示词', mossNegative), field('随机种子', mossSeed),
     field('推理步数（1–100）', mossSteps), field('引导系数（0–10）', mossScale));
-  mossGrid.append(latentStepsField);
+  mossGrid.append(latentStepsField, latentBridgeField);
   for (const [label, control] of [['智能改写（额外计费）', mossEnhance], ['可见水印', mossWatermark]]) {
     const item = field(label, control);
     item.classList.add('stia-field--check');
@@ -294,7 +297,7 @@ export function createToolPanel({ api, store, notify }) {
     customModelField.hidden = latent || !relayTemplate || Boolean(model.value);
     modelField.hidden = test.hidden = latent;
     modelsPath.closest('label').hidden = generationPath.closest('label').hidden = latent;
-    latentStepsField.hidden = latentSizeField.hidden = !latent;
+    latentStepsField.hidden = latentSizeField.hidden = latentBridgeField.hidden = !latent;
     defaultSizeField.hidden = latent;
     for (const control of [mossNegative, mossScale, mossSteps, mossEnhance, mossWatermark]) {
       control.closest('label').hidden = latent;
@@ -307,7 +310,9 @@ export function createToolPanel({ api, store, notify }) {
     defaultQualityField.hidden = defaultCountField.hidden = moss;
     responseFormatField.hidden = extraBodyField.hidden = official || latent;
     if (latent) {
-      mossHint.textContent = 'Latent · MOSS-Image，填写 Latent Key 后保存即可。提示词最多 2000 字符；每次一张，同一账号只能同时生成一张。';
+      mossHint.textContent = latentBridge.checked
+        ? '酒馆代取需安装 atelier-latent.mjs。取图时会将 Latent Key 交给当前酒馆服务器，请仅在可信酒馆开启。'
+        : 'Latent · 默认直接接收图片包。提示词最多 2000 字符，每次一张。找回旧图可安装取图助手后开启「酒馆代取」。';
     }
     generationMossHint.hidden = !moss;
     defaultSize.querySelector('option[value="auto"]').disabled = official;
@@ -316,6 +321,7 @@ export function createToolPanel({ api, store, notify }) {
     normalizePreview();
   }
   model.addEventListener('change', syncMossControls);
+  latentBridge.addEventListener('change', syncMossControls);
   baseUrl.addEventListener('input', syncMossControls);
 
   const novelAiBaseUrl = input('url');
@@ -803,6 +809,7 @@ export function createToolPanel({ api, store, notify }) {
     const options = moss ? preset.extraBody || {} : {};
     latentSteps.value = String([4, 5, 6, 7, 8].includes(options.num_inference_steps) ? options.num_inference_steps : 4);
     latentResolution.value = latentSize(preset.defaultSize);
+    latentBridge.checked = preset.latentBridge === true;
     mossSeed.value = options.seed ?? '';
     mossSteps.value = options.num_inference_steps ?? '';
     mossScale.value = options.guidance_scale ?? '';
@@ -866,6 +873,7 @@ export function createToolPanel({ api, store, notify }) {
       apiKey: apiKey.value,
       modelsPath: modelsPath.value.trim() || '/v1/models',
       generationPath: latent ? LATENT_PATH : generationPath.value.trim() || '/v1/images/generations',
+      ...(latent ? { latentBridge: latentBridge.checked } : {}),
       selectedModel: latent ? LATENT_PRESET.selectedModel : selectedModel(),
       /* 「不发送」时保留上一次的默认值，改回来不用重新选 */
       defaultSize: latent ? latentResolution.value : defaultSize.value || previous.defaultSize || '1024x1024',

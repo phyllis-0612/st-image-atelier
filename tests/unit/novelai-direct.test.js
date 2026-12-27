@@ -275,7 +275,7 @@ test('NAI 中转站使用 Bearer Key、原生请求体并解析 ZIP 响应', asy
   assert.equal(result.seed, 7);
 });
 
-test('Latent 旧预设自动改用原生队列、接收原图并支持只读找回', async t => {
+test('Latent 旧预设默认直收图片包，不等连接关闭，超时不重发，找回仍只读', async t => {
   const { createDirectApiClient } = await import('../../src/ui/api/direct-client.js');
   const { createMemoryGalleryMetadataStore } = await import('../../src/ui/api/gallery-metadata-store.js');
   const tag = { tagId: 'latent-tag', prompt: '水彩', ordinal: 0, attempts: [], resultIds: [] };
@@ -296,9 +296,16 @@ test('Latent 旧预设自动改用原生队列、接收原图并支持只读找�
     requests.push({ url, method: options.method, body: options.body && JSON.parse(options.body),
       authorization: options.headers.Authorization, key: options.headers['Idempotency-Key'] });
     if (url.endsWith('/generate/status')) return Response.json({ workersOnline: 1 });
-    if (url.endsWith('/generate')) {
+    if (url.endsWith('/ai/generate-image')) {
       if (requests.length > 2) return Response.json({ message: 'timeout' }, { status: 504 });
-      return Response.json({ id: 'job-1', status: 'queued', queuePosition: 2 }, { status: 202 });
+      const zip = storedZip('image_0.png', Buffer.from(PNG_BASE64, 'base64'), 8);
+      return new Response(new ReadableStream({
+        start(c) {
+          c.enqueue(zip.subarray(0, -11));
+          c.enqueue(zip.subarray(-11));
+          // Deliberately no close: an intact ZIP must be enough.
+        },
+      }));
     }
     if (url.endsWith('/generate/job-1')) return Response.json({ id: 'job-1', status: 'succeeded', artworkId: 'pic-1' });
     return new Response(Buffer.from(PNG_BASE64, 'base64'), { headers: { 'Content-Type': 'image/png' } });
@@ -310,13 +317,11 @@ test('Latent 旧预设自动改用原生队列、接收原图并支持只读找�
     parameters: { quality: 'max', count: 3, ratio: 'landscape' } };
   const done = await client.generate({ ...input, attemptId: 'one' });
   assert.equal(done.status, 'succeeded');
-  assert.deepEqual(requests.map(r => r.url), ['/api/generate/status', '/api/generate',
-    '/api/generate/job-1', '/api/media/pic-1?size=original'].map(path => 'https://latent.moe' + path));
+  assert.deepEqual(requests.map(r => r.url), ['/api/generate/status',
+    '/api/novelai/ai/generate-image'].map(path => 'https://latent.moe' + path));
   assert.ok(requests.every(r => r.authorization === 'Bearer latent-key'));
-  assert.ok(requests[1].key);
-  assert.deepEqual(requests[1].body, { prompt: '水彩', resolution: 'landscape', steps: 6, seed: 0 });
-  assert.equal(done.latentArtworkId, 'pic-1');
-  assert.equal(done.latentJobId, 'job-1');
+  assert.deepEqual(requests[1].body, { input: '水彩', model: 'nai-diffusion-4-5-full',
+    parameters: { width: 1536, height: 928, steps: 6, sampler: 'k_euler', seed: 0 } });
   assert.equal(uploads[0].image, PNG_BASE64);
   assert.equal(tag.latestResultId, done.resultIds[0]);
   assert.equal(done.parameters.size, '1536x928');
@@ -357,7 +362,7 @@ test('Latent 取图允许存储跳转，原图断流自动取同一作品预览�
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     calls.push({ url, method: options.method, redirect: options.redirect, auth: options.headers.Authorization });
     if (url.endsWith('/status')) return Response.json({ workersOnline: 1 });
-    if (url.endsWith('/generate')) return Response.json({ id: 'a', status: 'succeeded', artworkId: 'abc' });
+    if (url.endsWith('/generate/a')) return Response.json({ id: 'a', status: 'succeeded', artworkId: 'abc' });
     const png = Buffer.from(PNG_BASE64, 'base64');
     if (url.endsWith('?size=preview')) return new Response(png);
     if (url.endsWith('?size=original')) return new Response(png.subarray(0, 15), {
@@ -366,13 +371,13 @@ test('Latent 取图允许存储跳转，原图断流自动取同一作品预览�
     throw new TypeError('Failed to fetch');
   });
   const params = { preset: LATENT_PRESET, settings: { enableSmartRetry: true },
-    submissionKey: 'one-job', apiKey: 'key', prompt: '海边' };
+    recoveryId: 'job:a', apiKey: 'key', prompt: '海边' };
   const images = await generateLatentImage(params);
   assert.equal(images[0].latentPreview, true);
   assert.equal(Buffer.from(images[0].value).toString('base64'), PNG_BASE64);
-  assert.equal(calls.filter(call => call.method === 'POST').length, 1);
-  assert.ok(calls.slice(0, 2).every(call => call.redirect === 'error'));
-  assert.ok(calls.slice(2).every(call => call.method === 'GET' && call.redirect === 'follow'
+  assert.equal(calls.filter(call => call.method === 'POST').length, 0);
+  assert.equal(calls[0].redirect, 'error');
+  assert.ok(calls.slice(1).every(call => call.method === 'GET' && call.redirect === 'follow'
     && call.auth === 'Bearer key' && new URL(call.url).origin === 'https://latent.moe'));
   assert.equal(calls.at(-1).url, 'https://latent.moe/api/media/abc?size=preview');
 });
@@ -392,4 +397,63 @@ test('Latent 取消和无效密钥不会触发后续下载或重发', async t =>
   await assert.rejects(generateLatentImage(params), /401/);
   await assert.rejects(generateLatentImage(params), /cancelled/);
   assert.deepEqual(calls, ['GET', 'GET']);
+});
+
+test('Latent 酒馆代取：未安装不提交，已安装保留原生任务号，旧图只读', async t => {
+  const { generateLatentImage } = await import('../../src/ui/api/latent-direct.js');
+  const { LATENT_PRESET } = await import('../../src/ui/api/moss-image.js');
+  const calls = [];
+  let installed = false;
+  const ids = {};
+  const params = { preset: { ...LATENT_PRESET, latentBridge: true }, settings: {},
+    apiKey: 'my-key', prompt: '猫', submissionKey: 'once', tavernHeaders: () => ({ 'X-CSRF-Token': 'st' }),
+    onIds: data => Object.assign(ids, data) };
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push(url);
+    if (url.startsWith('/api/plugins/atelier-latent/')) {
+      assert.equal(init.headers.Authorization, undefined);
+      assert.equal(init.headers['X-CSRF-Token'], 'st');
+      assert.equal(init.redirect, 'error');
+      if (url.endsWith('/health')) {
+        assert.equal(init.body, undefined);
+        return installed ? Response.json({ id: 'atelier-latent' }) : new Response(null, { status: 404 });
+      }
+      assert.deepEqual(JSON.parse(init.body), { artworkId: 'old', apiKey: 'my-key' });
+      return new Response(Buffer.from(PNG_BASE64, 'base64'));
+    }
+    assert.equal(init.headers['X-CSRF-Token'], undefined);
+    if (url.endsWith('/status')) return Response.json({ workersOnline: 1 });
+    if (url.endsWith('/generate/job')) return Response.json({ id: 'job', status: 'succeeded', artworkId: 'old' });
+    assert.equal(init.headers['Idempotency-Key'], 'once');
+    return Response.json({ id: 'job', status: 'queued' });
+  });
+  await assert.rejects(generateLatentImage(params), /未连接酒馆取图助手/);
+  assert.deepEqual(calls, ['/api/plugins/atelier-latent/health']);
+  installed = true;
+  const result = await generateLatentImage(params);
+  assert.deepEqual(ids, { latentJobId: 'job', latentArtworkId: 'old' });
+  assert.equal(Buffer.from(result[0].value).toString('base64'), PNG_BASE64);
+  assert.equal(calls.filter(x => x.endsWith('/generate')).length, 1);
+  calls.length = 0;
+  await generateLatentImage({ ...params, recoveryId: 'art:old' });
+  assert.deepEqual(calls, ['/api/plugins/atelier-latent/health', '/api/plugins/atelier-latent/read']);
+});
+
+test('Latent 取图助手只访问指定作品、不转发酒馆头或跟随跳转', async t => {
+  const { init } = await import('../../downloads/atelier-latent.mjs');
+  let read;
+  init({ get() {}, post(_path, fn) { read = fn; } });
+  const res = { once() {}, set() {}, type() { return this; }, sendStatus: n => n, send: v => v };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options]);
+    return new Response(Buffer.from(PNG_BASE64, 'base64'));
+  });
+  const run = artworkId => read({ body: { artworkId, apiKey: 'key' }, headers: { Cookie: 'secret' } }, res);
+  assert.equal(await run('../other'), 400);
+  assert.equal((await run('a-1')).toString('base64'), PNG_BASE64);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'https://latent.moe/api/media/a-1?size=original');
+  assert.deepEqual(calls[0][1].headers, { Authorization: 'Bearer key' });
+  assert.equal(calls[0][1].redirect, 'error');
 });

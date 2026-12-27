@@ -44,6 +44,30 @@
 
 中转站必须支持 CORS。Base URL 是 HTTPS 时无需额外设置；HTTP 默认禁止，只应在可信本地网络中手动开启。
 
+## Latent 取图助手
+
+新图默认直接接收图片包，不需要助手。若要找回被浏览器拦住的旧图，或使用原生排队和酒馆代取，请在运行酒馆的设备上安装这个独立小插件。它不需要画笺增强模式，也不会覆盖已装的增强插件。
+
+1. 更新画笺至 1.7.8 或以上。将仓库的 [atelier-latent.mjs](../downloads/atelier-latent.mjs) 放入酒馆根目录的 `plugins` 文件夹。Termux 用默认目录安装酒馆、用酒馆更新画笺后，也可以直接复制已更新的文件：
+
+   ```bash
+   cd ~/SillyTavern_new
+   mkdir -p plugins
+   find data public/scripts/extensions/third-party -type f -path '*/st-image-atelier/downloads/atelier-latent.mjs' -print
+   ```
+
+   如果找到多个文件，请选当前使用的扩展目录。把下面的示例路径改成上一步找到的路径：
+
+   ```bash
+   cp "data/default-user/extensions/st-image-atelier/downloads/atelier-latent.mjs" plugins/
+   ```
+
+2. 确认酒馆根目录的 `config.yaml` 中已有 `enableServerPlugins: true`，重启酒馆并刷新网页。
+3. 在「画笺 → 接口 → MOSS」选中原来的 Latent 预设，在「MOSS-Image 参数」开启「酒馆代取」，保存预设。**取图时会把该预设的 Latent Key 交给当前酒馆服务器**，只在自己信任的酒馆开启。助手只向 latent.moe 请求指定作品，不在磁盘保存 Key。
+4. 点原卡片的「重新取图」。若只显示「重试」，不要用它找回图片，它会重新生成。可在卡片显示设置开启找回功能，用「更多 → 找回 Latent 图片」指定原作品链接。
+
+关闭「酒馆代取」并保存后，新请求恢复直收图片包。要卸载助手，删除 `plugins/atelier-latent.mjs` 并重启酒馆。
+
 ## 可选：Server Plugin 增强模式
 
 只有以下情况需要：

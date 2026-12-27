@@ -1,4 +1,5 @@
 import { DirectError, detectImageType } from './openai-direct.js';
+import { unzipNovelAiImages } from './novelai-direct.js';
 import { LATENT_PRESET, LATENT_PATH, isLatentUrl, latentSize } from './moss-image.js';
 import { waitForRetry } from '../../shared/generation-retry.js';
 
@@ -25,8 +26,27 @@ const reasons = {
   503: '队列已满或服务暂不可用', 507: '作品库已满',
 };
 
-// Bound both the handshake and body read. A successful POST is never replayed.
-async function request(path, { apiKey, signal, body, key, timeout, maxBytes, onReceive }) {
+const bridgeRoot = '/api/plugins/atelier-latent';
+
+// Latent sends a single-file ZIP with no comment. A complete central directory
+// can arrive before the connection closes, even split across several reads.
+function completeZip(chunks, bytes) {
+  if (bytes < 22) return false;
+  const tail = new Uint8Array(22);
+  for (let i = chunks.length - 1, left = 22; left > 0; --i) {
+    const part = chunks[i].subarray(-left);
+    left -= part.length;
+    tail.set(part, left);
+  }
+  const view = new DataView(tail.buffer);
+  return view.getUint32(0, true) === 0x06054b50 && view.getUint16(20, true) === 0
+    && view.getUint16(10, true) === 1
+    && view.getUint32(12, true) + view.getUint32(16, true) === bytes - 22;
+}
+
+// Bound both the handshake and body read. A generation POST is never replayed.
+async function request(path, { apiKey, signal, body, key, timeout, maxBytes, onReceive,
+  zip, onDownload, localHeaders, reminder, onTimeout }) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (signal?.aborted) throw signal.reason;
@@ -37,25 +57,37 @@ async function request(path, { apiKey, signal, body, key, timeout, maxBytes, onR
     timer = setTimeout(abort, ms);
   };
   arm(timeout);
+  const notice = reminder && setTimeout(() => {
+    Promise.resolve().then(() => onTimeout?.(reminder)).catch(() => {});
+  }, reminder);
   let receivedHeaders = false;
   try {
-    const response = await fetch(LATENT_PRESET.baseUrl + path, {
+    const local = Boolean(localHeaders);
+    const response = await fetch(local ? bridgeRoot + path : LATENT_PRESET.baseUrl + path, {
       method: body ? 'POST' : 'GET', signal: controller.signal,
       // The media endpoint can redirect to storage. Fetch strips Authorization on
       // cross-origin redirects. Never replay the key ourselves on a returned URL.
-      redirect: maxBytes ? 'follow' : 'error',
-      credentials: 'omit', cache: 'no-store',
-      headers: { Authorization: 'Bearer ' + apiKey,
-        ...(body ? { 'Content-Type': 'application/json', 'Idempotency-Key': key } : {}) },
+      redirect: maxBytes && !body && !local ? 'follow' : 'error',
+      credentials: local ? 'same-origin' : 'omit', cache: 'no-store',
+      headers: local ? localHeaders : { Authorization: 'Bearer ' + apiKey,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(key ? { 'Idempotency-Key': key } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     receivedHeaders = true;
+    clearTimeout(notice);
     if (!response.ok) {
       const status = response.status;
       controller.abort();
       throw fail('HTTP ' + status + '，' + (reasons[status] || '请求未成功'), status);
     }
     if (!maxBytes) return await response.json();
+    const limit = zip ? maxBytes + 65536 : maxBytes;
+    const length = Number(response.headers.get('content-length'));
+    if (length > limit) throw fail('图片超过酒馆大小限制', 413);
+    const stall = zip ? 90_000 : timeout;
+    arm(stall);
+    if (zip) await onDownload();
     const reader = response.body?.getReader();
     const chunks = [];
     const started = Date.now();
@@ -65,23 +97,31 @@ async function request(path, { apiKey, signal, body, key, timeout, maxBytes, onR
         const { value, done } = await reader.read();
         if (done) break;
         bytes += value.length;
-        if (bytes > maxBytes) {
+        if (bytes > limit) {
           controller.abort();
           throw fail('原图超过酒馆大小限制', 413);
         }
         chunks.push(value);
         const receiveMs = Date.now() - started;
         if (receiveMs >= 1_800_000) throw fail('下载超过 30 分钟', 408);
-        arm(timeout);
+        arm(stall);
         onReceive?.({ receiving: true, bytes, receiveMs, speed: bytes * 1000 / Math.max(1, receiveMs) });
+        if (zip && completeZip(chunks, bytes)) break;
       }
     }
-    const image = reader ? new Uint8Array(bytes) : new Uint8Array(await response.arrayBuffer());
+    let image = reader ? new Uint8Array(bytes) : new Uint8Array(await response.arrayBuffer());
     let offset = 0;
     for (const chunk of chunks) { image.set(chunk, offset); offset += chunk.length; }
-    if (image.length > maxBytes) throw fail('原图超过酒馆大小限制', 413);
-    const length = Number(response.headers.get('content-length'));
+    if (image.length > limit) throw fail('原图超过酒馆大小限制', 413);
     if (image.length < length && !response.headers.has('content-encoding')) throw fail('图片数据不完整', 502);
+    if (zip && image[0] === 0x50 && image[1] === 0x4b) {
+      try {
+        [image] = await unzipNovelAiImages(image, maxBytes);
+      } catch {
+        throw fail('图片包不完整或无法解压', 502);
+      }
+    }
+    if (image.length > maxBytes) throw fail('原图超过酒馆大小限制', 413);
     if (!detectImageType(image)) throw fail('未收到可识别的图片', 502);
     return [{ sourceType: 'bytes', value: image, generationIndex: 0 }];
   } catch (error) {
@@ -90,6 +130,7 @@ async function request(path, { apiKey, signal, body, key, timeout, maxBytes, onR
       : receivedHeaders ? '接收数据中断' : '浏览器未能读取响应';
     throw fail(detail, 0, 'DIRECT_FETCH_BLOCKED');
   } finally {
+    clearTimeout(notice);
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
     controller.abort();
@@ -97,6 +138,10 @@ async function request(path, { apiKey, signal, body, key, timeout, maxBytes, onR
 }
 
 async function download(artworkId, options, progress) {
+  if (options.localHeaders) {
+    await progress('Latent · 酒馆正在读取原图…');
+    return request('/read', { ...options, body: { artworkId, apiKey: options.apiKey } });
+  }
   const media = '/api/media/' + artworkId;
   // Private artworks can take a moment to propagate. Keep every retry read-only.
   const routes = [
@@ -127,7 +172,7 @@ async function download(artworkId, options, progress) {
 
 export async function generateLatentImage({
   preset, apiKey, prompt, size, settings, signal, submissionKey, recoveryId,
-  onPolling = () => {}, onTimeout, onReceive, onIds = () => {},
+  onPolling = () => {}, onTimeout, onReceive, onIds = () => {}, tavernHeaders,
 }) {
   if (!apiKey) throw new DirectError('API_KEY_MISSING');
   if (!isLatentUrl(preset.baseUrl)) throw fail('地址不匹配');
@@ -143,6 +188,23 @@ export async function generateLatentImage({
   const [w, h] = latentSize(size || preset.defaultSize).split('x').map(Number);
   const resolution = w === h ? 'square' : w > h ? 'landscape' : 'portrait';
   const options = { apiKey, signal, timeout: 20_000 };
+  const maxBytes = settings.maxImageBytes || 30 * 1024 * 1024;
+  const timeout = Number(preset.timeoutMs) || 900_000;
+  const keepWaiting = settings.keepWaitingOnTimeout !== false;
+  // Explicit opt-in: never send a direct-mode key to an unconfigured server.
+  const bridge = preset.latentBridge === true;
+  const localHeaders = bridge ? tavernHeaders?.() : undefined;
+  if (bridge) {
+    await onPolling('Latent · 正在检查酒馆取图助手…');
+    try {
+      if (!localHeaders || (await request('/health', { signal, localHeaders, timeout: 6000 }))?.id !== 'atelier-latent') {
+        throw fail('取图助手未就绪');
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw fail('未连接酒馆取图助手，未提交任务。请检查安装，或关闭「酒馆代取」后再生成');
+    }
+  }
   let jobId = recovery.startsWith('job:') ? recovery.slice(4) : '';
   let artworkId = recovery.startsWith('art:') ? recovery.slice(4) : '';
   let stage = '检查队列';
@@ -152,6 +214,23 @@ export async function generateLatentImage({
       await onPolling('Latent · 正在检查绘图队列…');
       const status = await request(LATENT_PATH + '/status', options);
       if (Number(status?.workersOnline) === 0) throw fail('暂无在线绘图节点，未提交任务');
+      if (!bridge) {
+        // Browser CORS permits this POST, but not the authenticated /api/media GET.
+        // Choose before submitting. Never switch endpoints after a possible charge.
+        stage = '直收图片';
+        await onPolling('Latent · 正在等待绘制并返回原图…');
+        return await request('/api/novelai/ai/generate-image', {
+          ...options, zip: true, maxBytes, onReceive, onTimeout,
+          timeout: keepWaiting ? Math.max(timeout, 1_800_000) : timeout,
+          reminder: keepWaiting ? timeout : 0,
+          onDownload: async () => {
+            await onIds({ status: 'downloading' });
+            await onPolling('Latent · 正在接收图片包…');
+          },
+          body: { input, model: 'nai-diffusion-4-5-full',
+            parameters: { width: w, height: h, steps, sampler: 'k_euler', ...(seed != null ? { seed } : {}) } },
+        });
+      }
       stage = '提交任务';
       await onPolling('Latent · 正在提交任务…');
       job = await request(LATENT_PATH, {
@@ -162,9 +241,8 @@ export async function generateLatentImage({
       jobId = job.id;
       await onIds({ latentJobId: jobId });
     }
-    const timeout = Number(preset.timeoutMs) || 900_000;
     const started = Date.now();
-    const deadline = started + (settings.keepWaitingOnTimeout === false ? timeout : Math.max(timeout, 1_800_000));
+    const deadline = started + (keepWaiting ? Math.max(timeout, 1_800_000) : timeout);
     let reminded = false;
     let failures = 0;
     stage = '查询任务';
@@ -204,12 +282,16 @@ export async function generateLatentImage({
     }
     await onIds({ latentArtworkId: artworkId, ...(jobId ? { latentJobId: jobId } : {}) });
     stage = '下载原图';
-    return await download(artworkId, { ...options, timeout: 45_000, maxBytes: settings.maxImageBytes || 30 * 1024 * 1024, onReceive }, onPolling);
+    return await download(artworkId, { ...options, localHeaders, timeout: bridge ? 95_000 : 45_000, maxBytes, onReceive }, onPolling);
   } catch (error) {
     if (signal?.aborted) throw error;
+    if (artworkId && !bridge && error.code === 'DIRECT_FETCH_BLOCKED') {
+      throw fail('浏览器无法读取私人作品。请安装取图助手并开启「酒馆代取」，再点「重新取图」，无需重画。', 0, error.code);
+    }
     const hint = artworkId ? '。作品已生成，点「重新取图」只下载，不重新生图。'
       : jobId ? '。请先查看原任务，避免重复提交。'
-      : stage === '提交任务' ? '。请先查看私人作品库，避免重复提交。' : '';
+      : stage === '提交任务' || stage === '直收图片' && (!error.status || error.status >= 500)
+        ? '。请先查看私人作品库，避免重复提交。' : '';
     throw fail(stage + '：' + (error.details || error.message) + hint, error.status, error.code);
   }
 }

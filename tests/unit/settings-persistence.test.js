@@ -327,12 +327,15 @@ test('MOSS 独立预设无需拉模型，保存参数后切回 GPT 保留原配�
   assert.equal(field('图片返回格式').closest('label').hidden, true);
   field('API Key').value = 'latent-key';
   field('Latent 步数').value = '7';
+  assert.equal(field('酒馆代取').checked, false);
+  field('酒馆代取').click();
   click('保存预设');
   await waitFor(() => store.state.preset?.extraBody?.num_inference_steps === 7, 'Latent 步数未保存');
   assert.equal(store.state.preset.defaultSize, '928x1536');
   assert.equal(store.state.preset.selectedModel, 'MOSS-Image');
   await panel.load();
   assert.equal(field('Latent 步数').value, '7');
+  assert.equal(field('酒馆代取').checked, true);
   const lastLatent = store.state.preset.id;
   assert.notEqual(firstLatent, lastLatent);
   assert.equal(presets.options.length, 4);

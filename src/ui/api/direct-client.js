@@ -750,6 +750,7 @@ export function createDirectApiClient({
         sources = await generateLatentImage({
           preset, apiKey, prompt: input.prompt, size, settings, signal: controller.signal,
           submissionKey: uuid(), recoveryId: recoveryTaskId, onPolling, onReceive, onTimeout,
+          tavernHeaders: () => compat.headers(),
           onIds: ids => {
             Object.assign(attempt, ids);
             // Once Latent has an artwork, the backup timer must not launch a new job.
