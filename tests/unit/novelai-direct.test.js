@@ -274,3 +274,44 @@ test('NAI 中转站使用 Bearer Key、原生请求体并解析 ZIP 响应', asy
   assert.deepEqual(result.sources[0].value, new Uint8Array(png));
   assert.equal(result.seed, 7);
 });
+
+test('Latent 独立预设只发送一次兼容请求，解压返回的 PNG 并写入原卡片', async t => {
+  const { createDirectApiClient } = await import('../../src/ui/api/direct-client.js');
+  const { createMemoryGalleryMetadataStore } = await import('../../src/ui/api/gallery-metadata-store.js');
+  const tag = { tagId: 'latent-tag', prompt: '水彩', ordinal: 0, attempts: [], resultIds: [] };
+  const message = { mes: '<draw>水彩</draw>', extra: { stImageAtelier: { tags: [tag] } } };
+  const keys = new Map();
+  const client = createDirectApiClient({
+    compat: { chat: () => [message], currentChatId: () => 'chat', save: async () => {}, headers: () => ({}) },
+    extensionSettings: {}, saveSettingsDebounced() {}, galleryStore: createMemoryGalleryMetadataStore(),
+    keyStorage: { getItem: k => keys.get(k), setItem: (k, v) => keys.set(k, v) },
+  });
+  const requests = [];
+  const uploads = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === '/api/images/upload') {
+      uploads.push(JSON.parse(options.body));
+      return Response.json({ path: 'user/images/latent.png' });
+    }
+    requests.push({ url, body: JSON.parse(options.body), authorization: options.headers.Authorization });
+    if (requests.length > 1) return Response.json({ message: 'timeout' }, { status: 504 });
+    return new Response(storedZip('image_0.png', Buffer.from(PNG_BASE64, 'base64'), 8),
+      { headers: { 'Content-Type': 'application/zip' } });
+  });
+  await client.updateSettings({ enableSmartRetry: true });
+  const preset = await client.createPreset({ template: 'latent', name: 'Latent' });
+  await client.updatePreset(preset.id, { apiKey: 'latent-key', extraBody: { num_inference_steps: 6, seed: 0 } });
+  const input = { tagId: tag.tagId, prompt: tag.prompt, requestMode: 'manual',
+    parameters: { quality: 'max', count: 3, ratio: 'landscape' } };
+  const done = await client.generate({ ...input, attemptId: 'one' });
+  assert.equal(done.status, 'succeeded');
+  assert.deepEqual(requests, [{ url: 'https://latent.moe/api/novelai/ai/generate-image',
+    authorization: 'Bearer latent-key', body: { input: '水彩', model: 'nai-diffusion-4-5-full',
+      parameters: { width: 1536, height: 928, steps: 6, seed: 0, sampler: 'k_euler' } } }]);
+  assert.equal(uploads[0].image, PNG_BASE64);
+  assert.equal(tag.latestResultId, done.resultIds[0]);
+  assert.equal(done.parameters.size, '1536x928');
+  await assert.rejects(client.generate({ ...input, attemptId: 'long', prompt: '花'.repeat(2001) }), /2000/);
+  await assert.rejects(client.generate({ ...input, attemptId: 'two' }), /私人作品库/);
+  assert.equal(requests.length, 2);
+});

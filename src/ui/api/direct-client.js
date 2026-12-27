@@ -17,7 +17,7 @@ import {
   listModelsDirect,
   recoverFluxPortImages,
 } from './openai-direct.js';
-import { generateNovelAiImages } from './novelai-direct.js';
+import { generateNovelAiImages, generateLatentImage } from './novelai-direct.js';
 import {
   createSillyTavernGalleryMetadataStore,
   normalizeGalleryRecord,
@@ -29,7 +29,7 @@ import {
 import { normalizeRetentionSettings, selectCleanupCandidates } from '../gallery/retention.js';
 import { compactTag, legacyResult, MAX_TAG_RESULTS, tagBytes, warnLargeTags } from '../state/tag-footprint.js';
 import { normalizeThemeMode } from '../theme/theme.js';
-import { MOSS_PRESET, MOSS_RELAY_PRESET, isMossPreset } from './moss-image.js';
+import { LATENT_PRESET, MOSS_PRESET, MOSS_RELAY_PRESET, isLatentUrl, latentSize, isMossPreset } from './moss-image.js';
 
 const LEGACY_API_KEY_STORAGE = 'stImageAtelier.directApiKey.v1';
 const API_KEY_STORAGE_PREFIX = 'stImageAtelier.directApiKey.v2:';
@@ -756,6 +756,15 @@ export function createDirectApiClient({
         attempt.resolvedPrompt = generated.resolvedPrompt;
         attempt.resolvedNegativePrompt = generated.resolvedNegativePrompt;
         attempt.generationSeed = generated.seed;
+      } else if (isMossPreset(preset) && isLatentUrl(preset.baseUrl)) {
+        const size = latentSize(requestedSize);
+        Object.assign(attempt.parameters, { size, quality: null, count: 1 });
+        attempt.model = LATENT_PRESET.selectedModel;
+        attempt.negativePromptSnapshot = '';
+        attempt.generationSeed = preset.extraBody?.seed ?? null;
+        sources = await generateLatentImage({
+          preset, apiKey, prompt: input.prompt, size, settings, signal: controller.signal, onTimeout,
+        });
       } else {
         sources = await generateImages({
           preset,
@@ -1298,6 +1307,7 @@ export function createDirectApiClient({
       const preset = normalizePreset({
         ...clone(DEFAULT_PRESET),
         ...(template === 'moss' ? clone(MOSS_PRESET) : {}),
+        ...(template === 'latent' ? clone(LATENT_PRESET) : {}),
         ...(template === 'moss-relay' ? clone(MOSS_RELAY_PRESET) : {}),
         id: uuid(),
         name,

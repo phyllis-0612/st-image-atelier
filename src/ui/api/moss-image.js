@@ -39,6 +39,32 @@ export const MOSS_RELAY_PRESET = {
   extraBody: {},
 };
 
+export const LATENT_PATH = '/api/novelai/ai/generate-image';
+export const LATENT_PRESET = {
+  ...MOSS_RELAY_PRESET,
+  baseUrl: 'https://latent.moe',
+  generationPath: LATENT_PATH,
+  selectedModel: 'MOSS-Image',
+  defaultSize: '928x1536',
+  ratioMap: { portrait: '928x1536', landscape: '1536x928', square: '1024x1024' },
+  extraBody: { num_inference_steps: 4 },
+};
+
+export function isLatentUrl(baseUrl) {
+  try {
+    const url = new URL(baseUrl);
+    return url.origin === LATENT_PRESET.baseUrl && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+export function latentSize(value) {
+  const [width, height] = String(value || '').split(/[x×]/i).map(Number);
+  if (!width || !height) return LATENT_PRESET.defaultSize;
+  return width === height ? '1024x1024' : width > height ? '1536x928' : '928x1536';
+}
+
 export const MOSS_PRESET = {
   baseUrl: 'https://api.moss.cn/v1',
   selectedModel: MOSS_MODELS[0][0],

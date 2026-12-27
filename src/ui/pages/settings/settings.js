@@ -1,4 +1,7 @@
-import { MOSS_MODELS, isMossImage, isMossPreset, isOfficialMossUrl, mossOptions, checkMossSize } from '../../api/moss-image.js';
+import {
+  LATENT_PRESET, LATENT_PATH, isLatentUrl, latentSize,
+  MOSS_MODELS, isMossImage, isMossPreset, isOfficialMossUrl, mossOptions, checkMossSize,
+} from '../../api/moss-image.js';
 import { normalizeBackupSettings } from '../../../shared/backup-generation.js';
 import { createGalleryPage } from '../gallery/gallery.js';
 import {
@@ -193,6 +196,15 @@ export function createToolPanel({ api, store, notify }) {
   const customModelField = field('手动填写模型名', customModel);
   const selectedModel = () => model.value || (relayTemplate ? customModel.value.trim() : '');
   const usingMoss = () => relayTemplate || isMossImage(selectedModel());
+  const usingLatent = () => usingMoss() && isLatentUrl(baseUrl.value) && api.mode() === 'direct';
+  const latentSteps = select([4, 5, 6, 7, 8].map(n => [String(n), n + ' 步']));
+  const latentStepsField = field('Latent 步数', latentSteps);
+  const latentResolution = select([
+    ['928x1536', '竖图 · 928 × 1536'],
+    ['1024x1024', '方图 · 1024 × 1024'],
+    ['1536x928', '横图 · 1536 × 928'],
+  ]);
+  const latentSizeField = field('Latent 默认尺寸', latentResolution);
   const modelsPath = input();
   modelsPath.placeholder = '/v1/models';
   const generationPath = input();
@@ -249,12 +261,20 @@ export function createToolPanel({ api, store, notify }) {
   Object.assign(mossScale, { min: '0', max: '10', step: 'any', placeholder: '大于 1 时负向提示词生效' });
   mossGrid.append(field('负向提示词', mossNegative), field('随机种子', mossSeed),
     field('推理步数（1–100）', mossSteps), field('引导系数（0–10）', mossScale));
+  mossGrid.append(latentStepsField);
   for (const [label, control] of [['智能改写（额外计费）', mossEnhance], ['可见水印', mossWatermark]]) {
     const item = field(label, control);
     item.classList.add('stia-field--check');
     mossGrid.append(item);
   }
   mossFields.append(mossTitle, mossGrid);
+
+  function readLatentOptions() {
+    const options = { num_inference_steps: Number(latentSteps.value) };
+    if (mossSeed.validity.badInput) throw new Error('Latent 种子须为非负整数');
+    if (mossSeed.value !== '') options.seed = mossSeed.valueAsNumber;
+    return mossOptions(options, false);
+  }
 
   function readMossOptions(official) {
     const values = { negative_prompt: mossNegative.value.trim() };
@@ -270,7 +290,15 @@ export function createToolPanel({ api, store, notify }) {
   function syncMossControls() {
     const moss = usingMoss();
     const official = moss && isOfficialMossUrl(baseUrl.value);
-    customModelField.hidden = !relayTemplate || Boolean(model.value);
+    const latent = usingLatent();
+    customModelField.hidden = latent || !relayTemplate || Boolean(model.value);
+    modelField.hidden = test.hidden = latent;
+    modelsPath.closest('label').hidden = generationPath.closest('label').hidden = latent;
+    latentStepsField.hidden = latentSizeField.hidden = !latent;
+    defaultSizeField.hidden = latent;
+    for (const control of [mossNegative, mossScale, mossSteps, mossEnhance, mossWatermark]) {
+      control.closest('label').hidden = latent;
+    }
     mossFields.hidden = mossHint.hidden = !moss;
     mossHint.textContent = official
       ? '一次一张，返回 PNG 链接；提示词最多 4000 字符。直连需要接口和图床允许跨域。'
@@ -279,11 +307,16 @@ export function createToolPanel({ api, store, notify }) {
       ? 'MOSS-Image 固定生成一张，不发送质量参数。负向提示词、步数等在「接口 → MOSS-Image 参数」中设置。'
       : 'MOSS 中转默认不发送质量和张数。可在「接口」中设置 MOSS 参数。';
     defaultQualityField.hidden = defaultCountField.hidden = moss;
-    responseFormatField.hidden = extraBodyField.hidden = official;
+    responseFormatField.hidden = extraBodyField.hidden = official || latent;
+    if (latent) {
+      mossHint.textContent = 'Latent · MOSS-Image，填写 Latent Key 后保存即可。提示词最多 2000 字符；每次一张，同一账号只能同时生成一张。';
+      generationMossHint.textContent = '正文指定比例时优先使用对应横图、竖图或方图。步数和种子可在「接口 → MOSS-Image 参数」中调整。';
+    }
     generationMossHint.hidden = !moss;
     defaultSize.querySelector('option[value="auto"]').disabled = official;
     if (official && defaultSize.value === 'auto') defaultSize.value = '';
     if (!moss) mossFields.open = false;
+    normalizePreview();
   }
   model.addEventListener('change', syncMossControls);
   baseUrl.addEventListener('input', syncMossControls);
@@ -385,6 +418,10 @@ export function createToolPanel({ api, store, notify }) {
 
   function normalizePreview() {
     try {
+      if (usingLatent()) {
+        urlPreview.textContent = LATENT_PRESET.baseUrl + LATENT_PATH;
+        return;
+      }
       const url = new URL(baseUrl.value);
       const baseParts = url.pathname.split('/').filter(Boolean);
       const route = String(generationPath.value || '/v1/images/generations')
@@ -760,6 +797,8 @@ export function createToolPanel({ api, store, notify }) {
     customModel.value = '';
     const moss = isMossPreset(preset);
     const options = moss ? preset.extraBody || {} : {};
+    latentSteps.value = String([4, 5, 6, 7, 8].includes(options.num_inference_steps) ? options.num_inference_steps : 4);
+    latentResolution.value = latentSize(preset.defaultSize);
     mossSeed.value = options.seed ?? '';
     mossSteps.value = options.num_inference_steps ?? '';
     mossScale.value = options.guidance_scale ?? '';
@@ -814,23 +853,24 @@ export function createToolPanel({ api, store, notify }) {
         throw new Error('MOSS-Image 请使用 /v1/images/generations 生图路径');
       }
     }
+    const latent = usingLatent();
     const preset = await api.updatePreset(presetId, {
       name: presetName.value.trim() || '未命名预设',
       baseUrl: baseUrl.value.trim(),
       apiKey: apiKey.value,
       modelsPath: modelsPath.value.trim() || '/v1/models',
-      generationPath: generationPath.value.trim() || '/v1/images/generations',
-      selectedModel: selectedModel(),
+      generationPath: latent ? LATENT_PATH : generationPath.value.trim() || '/v1/images/generations',
+      selectedModel: latent ? LATENT_PRESET.selectedModel : selectedModel(),
       /* 「不发送」时保留上一次的默认值，改回来不用重新选 */
-      defaultSize: defaultSize.value || previous.defaultSize || '1024x1024',
+      defaultSize: latent ? latentResolution.value : defaultSize.value || previous.defaultSize || '1024x1024',
       defaultQuality: defaultQuality.value || previous.defaultQuality || 'auto',
       defaultCount: Number(defaultCount.value || previous.defaultCount || 1),
       timeoutMs: Number(timeout.value) * 1000,
-      sendSize: defaultSize.value !== '',
+      sendSize: latent || defaultSize.value !== '',
       sendQuality: !moss && defaultQuality.value !== '',
       sendN: !moss && defaultCount.value !== '',
       responseFormat: official ? 'url' : responseFormat.value,
-      extraBody: official ? readMossOptions(true)
+      extraBody: latent ? readLatentOptions() : official ? readMossOptions(true)
         : moss ? { ...readMossOptions(false), ...parseExtraBody() } : parseExtraBody(),
     });
     apiKey.value = '';
@@ -849,16 +889,18 @@ export function createToolPanel({ api, store, notify }) {
     if (!activePresetId) throw new Error('没有可保存的 API 预设');
     const previous = presets.find(item => item.id === activePresetId) || {};
     const moss = usingMoss();
-    if (isMossPreset(previous) !== moss) {
+    const latent = usingLatent();
+    const wasLatent = isMossPreset(previous) && isLatentUrl(previous.baseUrl) && api.mode() === 'direct';
+    if (isMossPreset(previous) !== moss || latent !== wasLatent) {
       throw new Error('切换 MOSS-Image 前后，请先到「接口」保存预设');
     }
     if (moss && isOfficialMossUrl(previous.baseUrl)) checkMossSize(defaultSize.value);
     const preset = await api.updatePreset(activePresetId, {
       /* 只保存这三个生图参数，避免触碰尚未完成的 URL / Key / 高级 JSON 编辑。 */
-      defaultSize: defaultSize.value || previous.defaultSize || '1024x1024',
+      defaultSize: latent ? latentResolution.value : defaultSize.value || previous.defaultSize || '1024x1024',
       defaultQuality: defaultQuality.value || previous.defaultQuality || 'auto',
       defaultCount: Number(defaultCount.value || previous.defaultCount || 1),
-      sendSize: defaultSize.value !== '',
+      sendSize: latent || defaultSize.value !== '',
       sendQuality: !moss && defaultQuality.value !== '',
       sendN: !moss && defaultCount.value !== '',
     });
@@ -887,16 +929,18 @@ export function createToolPanel({ api, store, notify }) {
   const modelRow = document.createElement('div');
   modelRow.className = 'stia-inline-control';
   modelRow.append(model, fetchModels);
+  const modelField = field('模型', modelRow);
 
   const createPreset = action('新建', () => addPreset(createPreset));
+  const createLatent = action('新建 Latent 预设', () => addPreset(createLatent, 'latent'));
   const createRelay = action('新建 MOSS 中转预设', () => addPreset(createRelay, 'moss-relay'));
   const createMoss = action('新建 MOSS 官方预设', () => addPreset(createMoss, 'moss'));
   const mossActions = document.createElement('div');
   mossActions.className = 'stia-actions stia-actions--fill';
-  mossActions.append(createRelay, createMoss);
+  mossActions.append(createLatent, createRelay, createMoss);
   createMoss.classList.add('stia-button--ghost');
   async function addPreset(trigger, template) {
-    const defaultName = template === 'moss-relay' ? 'MOSS 中转' : template === 'moss' ? 'MOSS-Image' : '新预设';
+    const defaultName = { latent: 'Latent · MOSS-Image', 'moss-relay': 'MOSS 中转', moss: 'MOSS-Image' }[template] || '新预设';
     const name = window.prompt('给这个 API 预设起个名字', defaultName);
     if (name == null) return;
     await run(trigger, async () => {
@@ -907,10 +951,11 @@ export function createToolPanel({ api, store, notify }) {
       updatePresetSelector(preset.id);
       loadPresetFields(preset);
       store.set({ preset });
-      status.textContent = template === 'moss-relay'
-        ? '已新建 MOSS 中转预设。填写中转站的地址和 Key，拉取或手填模型名后保存。'
-        : template === 'moss' ? '已新建 MOSS 官方预设。填写官方 API Key 后保存。'
-        : `已新建预设“${preset.name}”`;
+      status.textContent = {
+        latent: '已新建 Latent 预设，填写 Latent API Key 后保存即可。',
+        'moss-relay': '已新建 MOSS 中转预设。填写中转站的地址和 Key，拉取或手填模型名后保存。',
+        moss: '已新建 MOSS 官方预设。填写官方 API Key 后保存。',
+      }[template] || `已新建预设“${preset.name}”`;
     });
   }
 
@@ -1124,7 +1169,7 @@ export function createToolPanel({ api, store, notify }) {
     field('预设名称', presetName),
     urlField,
     field('API Key', keyRow),
-    field('模型', modelRow),
+    modelField,
     customModelField,
     mossHint,
     mossFields,
@@ -1155,7 +1200,7 @@ export function createToolPanel({ api, store, notify }) {
   const defaultCountField = field('默认数量', defaultCount);
   const generationMossHint = document.createElement('small');
   generationMossHint.className = 'stia-muted';
-  generationGrid.append(defaultSizeField, defaultQualityField, defaultCountField, generationMossHint);
+  generationGrid.append(defaultSizeField, latentSizeField, defaultQualityField, defaultCountField, generationMossHint);
   generationSaveHint = document.createElement('small');
   generationSaveHint.className = 'stia-muted';
   generationSaveButton = action('✓  保存生图参数', async () => run(generationSaveButton, async () => {
@@ -1172,7 +1217,7 @@ export function createToolPanel({ api, store, notify }) {
   const generationActions = document.createElement('div');
   generationActions.className = 'stia-actions stia-actions--fill';
   generationActions.append(generationSaveButton);
-  for (const control of [defaultSize, defaultQuality, defaultCount]) {
+  for (const control of [defaultSize, latentResolution, defaultQuality, defaultCount]) {
     control.addEventListener('change', () => setGenerationParametersDirty(true));
   }
   setGenerationParametersDirty(false);
