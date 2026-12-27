@@ -237,3 +237,55 @@ test('总开关即时持久化，独立保存生图参数后立即更新当前�
   assert.match(feedback.textContent, /磁盘空间不足/);
   assert.equal(notifications.at(-1)[0], 'error');
 });
+
+test('MOSS 独立预设无需拉模型，保存参数后切回 GPT 保留原配置', async t => {
+  const { createDirectApiClient } = await import('../../src/ui/api/direct-client.js');
+  const { createMemoryGalleryMetadataStore } = await import('../../src/ui/api/gallery-metadata-store.js');
+  const dom = new JSDOM('<body></body>', { url: 'https://tavern.example/' });
+  const previous = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = dom.window.document;
+  globalThis.window = dom.window;
+  t.after(() => { Object.assign(globalThis, previous); dom.window.close(); });
+  window.prompt = (_label, name) => name;
+  const keys = new Map();
+  const api = createDirectApiClient({ galleryStore: createMemoryGalleryMetadataStore(), compat: { chat: () => [] }, extensionSettings: {},
+    keyStorage: { getItem: k => keys.get(k), setItem: (k, v) => keys.set(k, v) }, saveSettingsDebounced() {} });
+  await api.updatePreset({ baseUrl: 'https://original.example', selectedModel: 'gpt-image-1',
+    apiKey: 'original-key', defaultQuality: 'high', extraBody: { background: 'auto' } });
+  const store = createStore();
+  const panel = createToolPanel({ api, store });
+  panel.show();
+  await waitFor(() => store.state.preset?.id === 'default', '未初始化');
+  const click = text => [...document.querySelectorAll('button')].find(b => b.textContent.includes(text)).click();
+  const field = name => [...document.querySelectorAll('[data-pane="api"] label')]
+    .find(label => label.firstElementChild?.textContent === name).querySelector('input, select, textarea');
+  click('新建 MOSS-Image 预设');
+  await waitFor(() => store.state.preset?.selectedModel === 'moss-image-sft-1.0', '未创建 MOSS 预设');
+  assert.equal(store.state.preset.hasApiKey, false);
+  assert.equal(field('Base URL').value, 'https://api.moss.cn/v1');
+  assert.equal(field('智能改写（额外计费）').checked, false);
+  assert.equal(field('图片返回格式').closest('label').hidden, true);
+  const model = field('模型');
+  model.value = 'moss-image-turbo-2026-10-19';
+  model.dispatchEvent(new window.Event('change'));
+  field('随机种子').value = '0';
+  field('推理步数（1–100）').value = '4';
+  field('API Key').value = 'moss-key';
+  click('保存预设');
+  await waitFor(() => store.state.preset?.extraBody?.seed === 0, 'MOSS 参数没有保存');
+  assert.equal(store.state.preset.extraBody.num_inference_steps, 4);
+  assert.equal(store.state.preset.responseFormat, 'url');
+  assert.equal(store.state.preset.sendQuality, false);
+  await panel.load();
+  assert.equal(field('随机种子').value, '0');
+  assert.equal(field('模型').value, 'moss-image-turbo-2026-10-19');
+  const presets = document.querySelector('[aria-label="选择 API 预设"]');
+  presets.value = 'default';
+  presets.dispatchEvent(new window.Event('change'));
+  await waitFor(() => store.state.preset.id === 'default', '未切回 GPT');
+  assert.equal(field('图片返回格式').closest('label').hidden, false);
+  assert.equal(store.state.preset.defaultQuality, 'high');
+  assert.deepEqual(store.state.preset.extraBody, { background: 'auto' });
+  assert.equal(store.state.preset.baseUrl, 'https://original.example');
+  assert.equal(store.state.preset.hasApiKey, true);
+});

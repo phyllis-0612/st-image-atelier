@@ -4,6 +4,7 @@ import {
 } from '../../shared/openai-image-response.js';
 import { startGenerationTimeout } from '../../shared/generation-timeout.js';
 import { runGenerationWithRetry, waitForRetry } from '../../shared/generation-retry.js';
+import { isMossImage, mossBody } from './moss-image.js';
 
 const ERROR_MESSAGES = {
   PRESET_NOT_CONFIGURED: 'API 预设未配置',
@@ -485,7 +486,8 @@ export async function generateImages({
   }
   const endpoint = normalizeEndpoint(preset.baseUrl, preset.generationPath);
   validateEndpoint(endpoint, settings.allowHttp);
-  const body = { model: preset.selectedModel, prompt: prompt.trim() };
+  const moss = isMossImage(preset.selectedModel);
+  let body = { model: preset.selectedModel, prompt: prompt.trim() };
   if (preset.sendSize) body.size = normalizeImageSize(parameters.size || preset.defaultSize);
   if (preset.sendQuality) body.quality = parameters.quality || preset.defaultQuality;
   if (preset.sendN) body.n = parameters.count || preset.defaultCount;
@@ -498,6 +500,14 @@ export async function generateImages({
   body.model = preset.selectedModel;
   body.prompt = prompt.trim();
   if ('size' in body) body.size = normalizeImageSize(body.size);
+  if (moss) {
+    try {
+      if (chatEndpoint) throw new Error('MOSS-Image 请使用 /v1/images/generations 生图路径');
+      body = mossBody(body);
+    } catch (error) {
+      throw new DirectError('VALIDATION_FAILED', error.message, 400, false, error.message);
+    }
+  }
   if (chatEndpoint) {
     body.messages = [{ role: 'user', content: body.prompt }];
     body.stream = false;
@@ -527,7 +537,7 @@ export async function generateImages({
     try {
       payload = await runGenerationWithRetry({
         request: () => request(body),
-        enabled: !fluxPortAsync && settings?.enableSmartRetry === true,
+        enabled: !moss && !fluxPortAsync && settings?.enableSmartRetry === true,
         signal, onRetry, retryDelays,
         recover: async error => {
           if (compatibilityRetry) return null;

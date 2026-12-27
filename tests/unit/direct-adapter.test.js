@@ -617,3 +617,32 @@ test('完整结果读取失败或少图时仍保留流港摘要的全部图片',
     assert.deepEqual(sources.map(item => item.value), assets.map(asset => asset.url));
   }
 });
+
+test('MOSS-Image 识别中转模型名、保留零值、拒绝 GPT 参数，仅返回一张 URL', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url, body: JSON.parse(options.body) });
+    return Response.json({ data: [{ url: 'https://cdn.example/image.png' }] });
+  });
+  const preset = {
+    selectedModel: 'OpenMOSS/Moss-Image-SFT', baseUrl: 'https://relay.example/v1',
+    generationPath: '/v1/images/generations', timeoutMs: 30000,
+    sendQuality: true, sendN: true, sendSize: true, responseFormat: 'b64_json',
+    extraBody: { async: true, seed: 0, guidance_scale: 0, num_inference_steps: 4,
+      prompt_enhance: false, output_watermark: { enabled: false }, negative_prompt: '模糊' },
+  };
+  const input = { preset, apiKey: 'test', prompt: '画'.repeat(4000),
+    parameters: { quality: 'max', count: 4, size: '1024×1536' }, settings: {} };
+  const images = await generateImages(input);
+  assert.equal(images[0].value, 'https://cdn.example/image.png');
+  assert.equal(images[0].authorization, undefined);
+  assert.deepEqual(requests[0], { url: 'https://relay.example/v1/images/generations', body: {
+    model: preset.selectedModel, prompt: input.prompt, size: '1024x1536', n: 1, response_format: 'url',
+    negative_prompt: '模糊', seed: 0, guidance_scale: 0, num_inference_steps: 4,
+    prompt_enhance: false, output_watermark: { enabled: false },
+  } });
+  await assert.rejects(generateImages({ ...input, prompt: input.prompt + '字' }), /4000/);
+  await assert.rejects(generateImages({ ...input, parameters: { size: '2048x2048' } }), /总像素/);
+  await assert.rejects(generateImages({ ...input, parameters: { extraBody: { seed: -1 } } }), /种子/);
+  assert.equal(requests.length, 1);
+});

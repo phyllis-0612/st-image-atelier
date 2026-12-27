@@ -507,3 +507,18 @@ test('服务端图片也保存最终请求的质量与尺寸，不套用当前�
   assert.equal(f.metadata.getResult(second.resultIds[0]).parameters.quality, null);
   assert.equal(f.metadata.getResult(first.resultIds[0]).parameters.quality, 'xhigh');
 });
+
+test('增强模式复用 MOSS 预设，标签数量与画质不覆盖约束，返回链接保存为图片', async t => {
+  const { MOSS_PRESET } = await import('../../src/ui/api/moss-image.js');
+  const f = await fixture(t);
+  await f.preset.update({ ...MOSS_PRESET, baseUrl: f.upstream.baseUrl, extraBody: { n: 1, seed: 0 } });
+  const input = request('url');
+  input.parameters = { ratio: 'portrait', quality: 'max', count: 4 };
+  await f.generation.generate(input);
+  const attempt = await waitForAttempt(f.metadata, input.attemptId);
+  assert.equal(attempt.status, 'succeeded');
+  assert.equal(attempt.resultIds.length, 1);
+  assert.deepEqual(f.upstream.state.generationBodies, [
+    { model: 'moss-image-sft-1.0', prompt: 'url', size: '1024x1536', n: 1, response_format: 'url', seed: 0 },
+  ]);
+});
