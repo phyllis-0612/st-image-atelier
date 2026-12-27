@@ -259,7 +259,7 @@ test('MOSS 独立预设无需拉模型，保存参数后切回 GPT 保留原配�
   const click = text => [...document.querySelectorAll('button')].find(b => b.textContent.includes(text)).click();
   const field = name => [...document.querySelectorAll('[data-pane="api"] label')]
     .find(label => label.firstElementChild?.textContent === name).querySelector('input, select, textarea');
-  click('新建 MOSS-Image 预设');
+  click('新建 MOSS 官方预设');
   await waitFor(() => store.state.preset?.selectedModel === 'moss-image-sft-1.0', '未创建 MOSS 预设');
   assert.equal(store.state.preset.hasApiKey, false);
   assert.equal(field('Base URL').value, 'https://api.moss.cn/v1');
@@ -279,6 +279,27 @@ test('MOSS 独立预设无需拉模型，保存参数后切回 GPT 保留原配�
   await panel.load();
   assert.equal(field('随机种子').value, '0');
   assert.equal(field('模型').value, 'moss-image-turbo-2026-10-19');
+  click('新建 MOSS 中转预设');
+  await waitFor(() => store.state.preset?.mossRelay, '未创建中转预设');
+  assert.equal(store.state.preset.hasApiKey, false);
+  assert.equal(field('Base URL').value, '');
+  assert.equal(field('图片返回格式').closest('label').hidden, false);
+  assert.equal(field('图片返回格式').value, '');
+  assert.equal(field('手动填写模型名').closest('label').hidden, false);
+  field('Base URL').value = 'https://relay.example/v1';
+  field('API Key').value = 'relay-key';
+  field('手动填写模型名').value = ' 代理站/绘图别名 ';
+  field('随机种子').value = '0';
+  field('图片返回格式').value = 'b64_json';
+  field('额外请求参数 JSON').value = '{"async":false}';
+  click('保存预设');
+  await waitFor(() => store.state.preset?.selectedModel === '代理站/绘图别名', '手填模型名没有保存');
+  assert.deepEqual(store.state.preset.extraBody, { async: false, seed: 0 });
+  assert.equal(store.state.preset.responseFormat, 'b64_json');
+  await panel.load();
+  assert.equal(field('模型').value, '代理站/绘图别名');
+  assert.equal(field('随机种子').value, '0');
+  assert.deepEqual(JSON.parse(field('额外请求参数 JSON').value), { async: false });
   const presets = document.querySelector('[aria-label="选择 API 预设"]');
   presets.value = 'default';
   presets.dispatchEvent(new window.Event('change'));

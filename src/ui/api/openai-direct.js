@@ -4,7 +4,7 @@ import {
 } from '../../shared/openai-image-response.js';
 import { startGenerationTimeout } from '../../shared/generation-timeout.js';
 import { runGenerationWithRetry, waitForRetry } from '../../shared/generation-retry.js';
-import { isMossImage, mossBody } from './moss-image.js';
+import { isMossPreset, isOfficialMossUrl, mossBody } from './moss-image.js';
 
 const ERROR_MESSAGES = {
   PRESET_NOT_CONFIGURED: 'API 预设未配置',
@@ -486,11 +486,11 @@ export async function generateImages({
   }
   const endpoint = normalizeEndpoint(preset.baseUrl, preset.generationPath);
   validateEndpoint(endpoint, settings.allowHttp);
-  const moss = isMossImage(preset.selectedModel);
+  const moss = isMossPreset(preset);
   let body = { model: preset.selectedModel, prompt: prompt.trim() };
   if (preset.sendSize) body.size = normalizeImageSize(parameters.size || preset.defaultSize);
-  if (preset.sendQuality) body.quality = parameters.quality || preset.defaultQuality;
-  if (preset.sendN) body.n = parameters.count || preset.defaultCount;
+  if (!moss && preset.sendQuality) body.quality = parameters.quality || preset.defaultQuality;
+  if (!moss && preset.sendN) body.n = parameters.count || preset.defaultCount;
   /* 默认请求 b64_json 内嵌返回：很多中转站会把图片转成图床 URL，浏览器再去拉那张图时
      常被 CORS 或跳转拦下（尤其手机）。内嵌返回跳过这一步。「额外请求参数 JSON」可覆盖。 */
   const chatEndpoint = /\/chat\/completions$/i.test(new URL(endpoint).pathname);
@@ -500,7 +500,7 @@ export async function generateImages({
   body.model = preset.selectedModel;
   body.prompt = prompt.trim();
   if ('size' in body) body.size = normalizeImageSize(body.size);
-  if (moss) {
+  if (moss && isOfficialMossUrl(endpoint)) {
     try {
       if (chatEndpoint) throw new Error('MOSS-Image 请使用 /v1/images/generations 生图路径');
       body = mossBody(body);

@@ -29,7 +29,7 @@ import {
 import { normalizeRetentionSettings, selectCleanupCandidates } from '../gallery/retention.js';
 import { compactTag, legacyResult, MAX_TAG_RESULTS, tagBytes, warnLargeTags } from '../state/tag-footprint.js';
 import { normalizeThemeMode } from '../theme/theme.js';
-import { MOSS_PRESET, isMossImage } from './moss-image.js';
+import { MOSS_PRESET, MOSS_RELAY_PRESET, isMossPreset } from './moss-image.js';
 
 const LEGACY_API_KEY_STORAGE = 'stImageAtelier.directApiKey.v1';
 const API_KEY_STORAGE_PREFIX = 'stImageAtelier.directApiKey.v2:';
@@ -667,7 +667,7 @@ export function createDirectApiClient({
         ? (Object.hasOwn(input, 'negativePromptOverride')
           ? String(input.negativePromptOverride || '')
           : String(novelAi.negativePrompt || ''))
-        : isMossImage(preset.selectedModel) ? String(preset.extraBody?.negative_prompt || '') : '',
+        : isMossPreset(preset) ? String(preset.extraBody?.negative_prompt || '') : '',
       artistPromptSnapshot: artistPreset?.prompt || '',
       artistNegativePromptSnapshot: artistPreset?.negativePrompt || '',
       parameters: { ...clone(input.parameters || {}), size: requestedSize },
@@ -867,7 +867,7 @@ export function createDirectApiClient({
       attempt.status = cancelled ? 'cancelled' : 'failed';
       attempt.errorCode = cancelled ? null : (error.code || 'UPSTREAM_HTTP_ERROR');
       attempt.errorMessage = cancelled ? '已取消' : (error.message || '生成失败');
-      if (!cancelled && isMossImage(attempt.model) && error.code === 'DIRECT_FETCH_BLOCKED'
+      if (!cancelled && isMossPreset(preset) && error.code === 'DIRECT_FETCH_BLOCKED'
         && sources?.some(source => source.sourceType === 'url')) {
         attempt.errorMessage = 'MOSS-Image 已返回图片链接，但浏览器下载失败。请先在平台查看原图；可改用增强模式，点重试会重新生图。';
         error.message = attempt.errorMessage;
@@ -1298,6 +1298,7 @@ export function createDirectApiClient({
       const preset = normalizePreset({
         ...clone(DEFAULT_PRESET),
         ...(template === 'moss' ? clone(MOSS_PRESET) : {}),
+        ...(template === 'moss-relay' ? clone(MOSS_RELAY_PRESET) : {}),
         id: uuid(),
         name,
         createdAt: timestamp,

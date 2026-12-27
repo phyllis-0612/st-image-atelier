@@ -618,14 +618,14 @@ test('完整结果读取失败或少图时仍保留流港摘要的全部图片',
   }
 });
 
-test('MOSS-Image 识别中转模型名、保留零值、拒绝 GPT 参数，仅返回一张 URL', async t => {
+test('MOSS-Image 官方接口识别模型名、保留零值、拒绝 GPT 参数，仅返回一张 URL', async t => {
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     requests.push({ url, body: JSON.parse(options.body) });
     return Response.json({ data: [{ url: 'https://cdn.example/image.png' }] });
   });
   const preset = {
-    selectedModel: 'OpenMOSS/Moss-Image-SFT', baseUrl: 'https://relay.example/v1',
+    selectedModel: 'OpenMOSS/Moss-Image-SFT', baseUrl: 'https://api.moss.cn/v1',
     generationPath: '/v1/images/generations', timeoutMs: 30000,
     sendQuality: true, sendN: true, sendSize: true, responseFormat: 'b64_json',
     extraBody: { async: true, seed: 0, guidance_scale: 0, num_inference_steps: 4,
@@ -636,7 +636,7 @@ test('MOSS-Image 识别中转模型名、保留零值、拒绝 GPT 参数，仅�
   const images = await generateImages(input);
   assert.equal(images[0].value, 'https://cdn.example/image.png');
   assert.equal(images[0].authorization, undefined);
-  assert.deepEqual(requests[0], { url: 'https://relay.example/v1/images/generations', body: {
+  assert.deepEqual(requests[0], { url: 'https://api.moss.cn/v1/images/generations', body: {
     model: preset.selectedModel, prompt: input.prompt, size: '1024x1536', n: 1, response_format: 'url',
     negative_prompt: '模糊', seed: 0, guidance_scale: 0, num_inference_steps: 4,
     prompt_enhance: false, output_watermark: { enabled: false },
@@ -645,4 +645,37 @@ test('MOSS-Image 识别中转模型名、保留零值、拒绝 GPT 参数，仅�
   await assert.rejects(generateImages({ ...input, parameters: { size: '2048x2048' } }), /总像素/);
   await assert.rejects(generateImages({ ...input, parameters: { extraBody: { seed: -1 } } }), /种子/);
   assert.equal(requests.length, 1);
+});
+
+test('MOSS 中转走自定域名、保留站点参数，可不指定格式或要求内嵌图', async t => {
+  const { MOSS_RELAY_PRESET } = await import('../../src/ui/api/moss-image.js');
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url, body: JSON.parse(options.body) });
+    return OK();
+  });
+  const preset = presetFor({ ...MOSS_RELAY_PRESET, baseUrl: 'https://relay.example/v1',
+    selectedModel: '绘画专区/自定义别名', sendSize: true });
+  const input = { preset, apiKey: 'test', prompt: '画'.repeat(4001),
+    parameters: { quality: 'max', count: 4, size: '2048x2048' }, settings: {} };
+  const images = await generateImages(input);
+  assert.equal(images[0].value, 'AAAA');
+  assert.deepEqual(requests[0], { url: 'https://relay.example/v1/images/generations',
+    body: { model: preset.selectedModel, prompt: input.prompt, size: '2048x2048' } });
+  // 旧版已填入中转地址、模型名带厂商前缀的预设也不应套用官方限制。
+  const old = { ...preset, mossRelay: false, selectedModel: 'OpenMOSS/Moss-Image-SFT',
+    sendQuality: true, sendN: true, responseFormat: 'b64_json', extraBody: { async: false, seed: 0 } };
+  await generateImages({ ...input, preset: old });
+  assert.deepEqual(requests[1].body, { model: old.selectedModel, prompt: input.prompt,
+    size: '2048x2048', response_format: 'b64_json', async: false, seed: 0 });
+});
+
+test('MOSS 中转可以使用聊天补全路径', async t => {
+  const bodies = captureFetch(t, () => Response.json({
+    choices: [{ message: { content: '![图片](https://cdn.example/img.png)' } }],
+  }));
+  const preset = presetFor({ selectedModel: 'moss-image', generationPath: '/v1/chat/completions' });
+  const images = await generateImages({ preset, apiKey: 'test', prompt: '春日', parameters: {}, settings: {} });
+  assert.equal(images[0].value, 'https://cdn.example/img.png');
+  assert.deepEqual(bodies, [{ model: 'moss-image', messages: [{ role: 'user', content: '春日' }], stream: false }]);
 });

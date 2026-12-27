@@ -2,7 +2,7 @@ import { createGenerationNotifications } from './generation-notifications.js';
 import { ACTIVE_STATUSES, upsertAttempt } from './generation-state.js';
 import { normalizeBackupSettings } from '../../shared/backup-generation.js';
 import { hasGenerationHistory } from './tag-history.js';
-import { checkMossPrompt, isMossImage } from '../api/moss-image.js';
+import { checkMossPrompt, isMossPreset, isOfficialMossUrl } from '../api/moss-image.js';
 
 export function createGenerationRunner({ api, compat, store, uuid, runGalleryCleanup = () => {}, pollIntervalMs = 900,
   setTimer = setTimeout, clearTimer = clearTimeout }) {
@@ -106,7 +106,8 @@ export function createGenerationRunner({ api, compat, store, uuid, runGalleryCle
       });
     }
     try {
-      if (provider === 'openai' && !recoveryFile && !recoveryTaskId && isMossImage(preset?.selectedModel)) {
+      if (provider === 'openai' && !recoveryFile && !recoveryTaskId
+        && isMossPreset(preset) && isOfficialMossUrl(preset.baseUrl)) {
         checkMossPrompt(prompt);
       }
       if (useBackup) {

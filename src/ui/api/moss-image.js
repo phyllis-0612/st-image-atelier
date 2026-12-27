@@ -1,4 +1,4 @@
-// MOSS uses the Images endpoint, but has its own parameter set and only returns one PNG URL.
+// Official MOSS uses the Images endpoint, but has its own parameter set and only returns one PNG URL.
 export const MOSS_MODELS = [
   ['moss-image-sft-1.0', 'SFT · 通用'],
   ['moss-image-base-1.0', 'Base · 基础'],
@@ -14,6 +14,30 @@ export const MOSS_MODELS = [
 export function isMossImage(model) {
   return /(?:^|\/)moss-image(?:-|$)/i.test(model || '');
 }
+
+export function isMossPreset(preset) {
+  return preset?.mossRelay === true || isMossImage(preset?.selectedModel);
+}
+
+export function isOfficialMossUrl(baseUrl) {
+  try {
+    return new URL(baseUrl).hostname === 'api.moss.cn';
+  } catch {
+    return false;
+  }
+}
+
+// Relays may rename the model and reject optional parameters, including response_format.
+export const MOSS_RELAY_PRESET = {
+  mossRelay: true,
+  baseUrl: '',
+  selectedModel: '',
+  timeoutMs: 900_000,
+  sendQuality: false,
+  sendN: false,
+  responseFormat: '',
+  extraBody: {},
+};
 
 export const MOSS_PRESET = {
   baseUrl: 'https://api.moss.cn/v1',
@@ -44,8 +68,8 @@ export function checkMossSize(size) {
   }
 }
 
-export function mossOptions(input = {}) {
-  const result = { n: 1 };
+export function mossOptions(input = {}, official = true) {
+  const result = official ? { n: 1 } : {};
   for (const [name, label, min, max] of [
     ['seed', '种子', 0, Number.MAX_SAFE_INTEGER],
     ['num_inference_steps', '步数', 1, 100],
@@ -60,7 +84,7 @@ export function mossOptions(input = {}) {
     result[name] = value;
   }
   if (input.negative_prompt) {
-    checkText(input.negative_prompt, '负向提示词');
+    if (official) checkText(input.negative_prompt, '负向提示词');
     result.negative_prompt = input.negative_prompt;
   }
   if (typeof input.prompt_enhance === 'boolean') result.prompt_enhance = input.prompt_enhance;
