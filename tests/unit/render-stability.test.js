@@ -637,3 +637,46 @@ test('并行任务运行时查看旧图不隐藏图片和取消控件，进度�
   assert.equal(currentPage(card), '1 / 2');
   assert.match(card.textContent, /still waiting/);
 });
+
+test('旧 Latent 下载失败卡片仅在可见时自动补取一次，主按钮不重新生图', t => {
+  const previous = globalThis.IntersectionObserver;
+  t.after(() => { globalThis.IntersectionObserver = previous; });
+  const observers = [];
+  globalThis.IntersectionObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe(target) { this.target = target; }
+    disconnect() {}
+    show() { this.callback([{ isIntersecting: true, target: this.target }]); }
+  };
+  let enabled = false;
+  const { container, state, store, generated } = setup(t, '<draw>cat by a window</draw>', {
+    canResumeLatent: attempt => enabled && attempt.presetId === 'saved',
+  });
+  state.results = [];
+  state.tag.latestResultId = null;
+  state.attempts = [{ attemptId: 'prev', presetId: 'saved', status: 'failed', latentArtworkId: 'art-1',
+    errorMessage: 'Latent · 下载原图：未收到完整响应。可用「找回 Latent 图片」只读原任务，或从私人作品库下载后导入。' }];
+  store.setTag('tag-1', state);
+  assert.equal(observers.length, 0);
+  enabled = true;
+  store.setTag('tag-1', state);
+  assert.equal(generated.length, 0);
+  assert.match(container.textContent, /已出图，取图未完成/);
+  const observer = observers.at(-1);
+  observer.show();
+  observer.show();
+  store.setTag('tag-1', state);
+  assert.equal(generated.length, 1);
+  container.querySelector('.stia-card__act-main').click();
+  assert.equal(generated.length, 2);
+  for (const [, , overrides] of generated) {
+    assert.equal(overrides.recoveryTaskId, 'art:art-1');
+    assert.equal(overrides.presetId, 'saved');
+    assert.equal(overrides.requireIdle, true);
+  }
+  state.results = [{ resultId: 'result-1', status: 'available', latentPreview: true, parameters: { size: '928x1536' } }];
+  state.tag.latestResultId = 'result-1';
+  store.setTag('tag-1', state);
+  assert.match(container.textContent, /已完成 · 预览图/);
+  assert.doesNotMatch(container.textContent, /928×1536/);
+});

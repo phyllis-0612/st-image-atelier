@@ -563,6 +563,7 @@ export function createDirectApiClient({
       sourceType: source.sourceType === 'bytes' ? 'base64' : source.sourceType,
       status: 'available',
       storageMode: 'direct',
+      ...(source.latentPreview ? { latentPreview: true } : {}),
       ...(attempt.recoveryTaskId ? { recoveredFromTask: true }
         : attempt.importedImage ? { importedImage: true }
         : { generationDurationMs: Math.max(0, Date.now() - Date.parse(attempt.createdAt)) }),
@@ -629,6 +630,10 @@ export function createDirectApiClient({
     }
     const latent = isMossPreset(preset) && isLatentUrl(preset.baseUrl);
     const recoveryTaskId = input.recoveryTaskId;
+    if (recoveryTaskId?.startsWith('art:') && !latent) {
+      const message = '请切回原来的 Latent 预设，再点「重新取图」';
+      throw new DirectError('VALIDATION_FAILED', message, 400, false, message);
+    }
     const recoveryFile = input.recoveryFile;
     const apiKey = recoveryFile ? '' : provider === 'novelai' ? getNovelAiKey() : getApiKey(preset.id);
     const settings = clone(namespace.settings);
@@ -644,7 +649,7 @@ export function createDirectApiClient({
     if (existing) return clone({ ...existing, promptSnapshot: existing.promptSnapshot ?? found.tag.prompt });
     const previousRecovery = recoveryTaskId && [...attemptIndex.values()].find(item =>
       item.tagId === input.tagId && item.recoveryTaskId === recoveryTaskId && item.status === 'succeeded'
-      && item.resultIds?.length && item.resultIds.every(id => resultIndex.has(id)));
+      && item.resultIds?.length && item.resultIds.every(id => resultIndex.has(id) && !resultIndex.get(id).latentPreview));
 
     const requestedSize = provider === 'novelai'
       ? (novelAi.ratioMap?.[input.parameters?.ratio] || novelAi.defaultSize)
@@ -652,6 +657,7 @@ export function createDirectApiClient({
 
     const attempt = {
       attemptId: input.attemptId,
+      ...(latent && recoveryTaskId?.startsWith('art:') ? { latentArtworkId: recoveryTaskId.slice(4) } : {}),
       tagId: input.tagId,
       requestMode: input.requestMode,
       ...(recoveryTaskId ? { recoveryTaskId, statusMessage: '正在读取原任务（不重新生图）…' } : {}),
@@ -716,7 +722,7 @@ export function createDirectApiClient({
         input.onProgress?.(clone(attempt));
       };
       const onReceive = progress => {
-        if (attempt.status !== 'generating' || controller.signal.aborted) return;
+        if (!['generating', 'downloading'].includes(attempt.status) || controller.signal.aborted) return;
         const message = receiveMessage(progress);
         const at = Date.now();
         // Screen only: a multi-megabyte body arrives in hundreds of chunks, so never write chat here.
@@ -744,7 +750,11 @@ export function createDirectApiClient({
         sources = await generateLatentImage({
           preset, apiKey, prompt: input.prompt, size, settings, signal: controller.signal,
           submissionKey: uuid(), recoveryId: recoveryTaskId, onPolling, onReceive, onTimeout,
-          onIds: ids => Object.assign(attempt, ids),
+          onIds: ids => {
+            Object.assign(attempt, ids);
+            // Once Latent has an artwork, the backup timer must not launch a new job.
+            if (ids.latentArtworkId) attempt.status = 'downloading';
+          },
         });
       } else if (recoveryTaskId) {
         sources = await recoverFluxPortImages({

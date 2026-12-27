@@ -37,14 +37,19 @@ async function request(path, { apiKey, signal, body, key, timeout, maxBytes, onR
     timer = setTimeout(abort, ms);
   };
   arm(timeout);
+  let receivedHeaders = false;
   try {
     const response = await fetch(LATENT_PRESET.baseUrl + path, {
-      method: body ? 'POST' : 'GET', signal: controller.signal, redirect: 'error',
+      method: body ? 'POST' : 'GET', signal: controller.signal,
+      // The media endpoint can redirect to storage. Fetch strips Authorization on
+      // cross-origin redirects. Never replay the key ourselves on a returned URL.
+      redirect: maxBytes ? 'follow' : 'error',
       credentials: 'omit', cache: 'no-store',
       headers: { Authorization: 'Bearer ' + apiKey,
         ...(body ? { 'Content-Type': 'application/json', 'Idempotency-Key': key } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
+    receivedHeaders = true;
     if (!response.ok) {
       const status = response.status;
       controller.abort();
@@ -75,11 +80,15 @@ async function request(path, { apiKey, signal, body, key, timeout, maxBytes, onR
     let offset = 0;
     for (const chunk of chunks) { image.set(chunk, offset); offset += chunk.length; }
     if (image.length > maxBytes) throw fail('原图超过酒馆大小限制', 413);
+    const length = Number(response.headers.get('content-length'));
+    if (image.length < length && !response.headers.has('content-encoding')) throw fail('图片数据不完整', 502);
     if (!detectImageType(image)) throw fail('未收到可识别的图片', 502);
     return [{ sourceType: 'bytes', value: image, generationIndex: 0 }];
   } catch (error) {
     if (signal?.aborted || error instanceof DirectError) throw error;
-    throw fail(controller.signal.aborted ? '连接超时' : '未收到完整响应', 0, 'DIRECT_FETCH_BLOCKED');
+    const detail = controller.signal.aborted ? '连接超时'
+      : receivedHeaders ? '接收数据中断' : '浏览器未能读取响应';
+    throw fail(detail, 0, 'DIRECT_FETCH_BLOCKED');
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
@@ -88,13 +97,30 @@ async function request(path, { apiKey, signal, body, key, timeout, maxBytes, onR
 }
 
 async function download(artworkId, options, progress) {
-  const paths = ['/api/media/', '/media/'];
-  for (const [index, path] of paths.entries()) {
-    await progress(index ? 'Latent · 正在重新读取已完成的作品…' : 'Latent · 已出图，正在下载原图…');
+  const media = '/api/media/' + artworkId;
+  // Private artworks can take a moment to propagate. Keep every retry read-only.
+  const routes = [
+    { path: media + '?size=original', label: '已出图，正在下载原图' },
+    { path: media, label: '正在重新读取原图', delay: 1200 },
+    { path: '/media/' + artworkId, label: '正在尝试备用原图地址' },
+    { path: media + '?size=preview', label: '原图未取到，正在读取预览图', preview: true },
+  ];
+  const errors = [];
+  for (const { path, label, delay, preview } of routes) {
+    if (options.signal?.aborted) throw options.signal.reason;
+    await progress('Latent · ' + label + '…');
+    if (delay) await waitForRetry(delay, options.signal);
     try {
-      return await request(path + artworkId, options);
+      const sources = await request(path, options);
+      if (preview) sources[0].latentPreview = true;
+      return sources;
     } catch (error) {
-      if (options.signal?.aborted || [401, 403, 413, 429].includes(error.status) || index > 0) throw error;
+      if (options.signal?.aborted || [401, 429].includes(error.status)) throw error;
+      errors.push(error.details || '取图失败');
+      if (preview) {
+        throw fail('原图：' + [...new Set(errors.slice(0, -1))].join('、')
+          + '；预览图：' + errors.at(-1), error.status, error.code);
+      }
     }
   }
 }
@@ -181,7 +207,8 @@ export async function generateLatentImage({
     return await download(artworkId, { ...options, timeout: 45_000, maxBytes: settings.maxImageBytes || 30 * 1024 * 1024, onReceive }, onPolling);
   } catch (error) {
     if (signal?.aborted) throw error;
-    const hint = artworkId || jobId ? '。可用「找回 Latent 图片」只读原任务，或从私人作品库下载后导入。'
+    const hint = artworkId ? '。作品已生成，点「重新取图」只下载，不重新生图。'
+      : jobId ? '。请先查看原任务，避免重复提交。'
       : stage === '提交任务' ? '。请先查看私人作品库，避免重复提交。' : '';
     throw fail(stage + '：' + (error.details || error.message) + hint, error.status, error.code);
   }

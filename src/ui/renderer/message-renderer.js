@@ -436,6 +436,7 @@ export function createMessageRenderer(dependencies) {
       onGenerate: actions.generate,
       onRecover: actions.recover,
       canRecover: actions.canRecover,
+      canResumeLatent: actions.canResumeLatent,
       onImportOriginal: actions.importOriginal,
       canImportOriginal: actions.canImportOriginal,
       onAdjustRegenerate: actions.adjustRegenerate,
@@ -469,6 +470,7 @@ export function createMessageRenderer(dependencies) {
       const tagId = card.getAttribute('data-tag-id');
       if (!tagId || !activeTagIds.has(tagId)) {
         card.remove();
+        cards.get(tagId)?.disconnect();
         cards.delete(tagId);
       } else {
         const existing = cards.get(tagId);
@@ -569,6 +571,7 @@ export function createMessageRenderer(dependencies) {
   /* 把卡片从楼里摘掉，并清掉它留下的空壳（只剩它一个的 <p>、空的楼底列表）。 */
   function removeCard(tagId) {
     const card = cards.get(tagId);
+    card?.disconnect();
     cards.delete(tagId);
     const root = card?.root;
     if (!root?.isConnected) return false;

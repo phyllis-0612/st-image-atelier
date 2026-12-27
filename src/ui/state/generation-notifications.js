@@ -15,6 +15,10 @@ export function createGenerationNotifications(notify) {
       if (failureNotified) return;
       failureNotified = true;
       const reason = String(error?.errorMessage || error?.message || '生成失败').slice(0, 300);
+      if (error?.latentArtworkId) {
+        notify('warning', reason, '画笺 · 已出图，取图未完成');
+        return;
+      }
       const stopped = retryCount >= MAX_GENERATION_RETRIES
         ? `自动重试已达 ${MAX_GENERATION_RETRIES} 次，已停止。可在消息末尾手动重试。`
         : '可在消息末尾查看详情并手动重试。';

@@ -311,7 +311,7 @@ test('Latent 旧预设自动改用原生队列、接收原图并支持只读找�
   const done = await client.generate({ ...input, attemptId: 'one' });
   assert.equal(done.status, 'succeeded');
   assert.deepEqual(requests.map(r => r.url), ['/api/generate/status', '/api/generate',
-    '/api/generate/job-1', '/api/media/pic-1'].map(path => 'https://latent.moe' + path));
+    '/api/generate/job-1', '/api/media/pic-1?size=original'].map(path => 'https://latent.moe' + path));
   assert.ok(requests.every(r => r.authorization === 'Bearer latent-key'));
   assert.ok(requests[1].key);
   assert.deepEqual(requests[1].body, { prompt: '水彩', resolution: 'landscape', steps: 6, seed: 0 });
@@ -347,5 +347,49 @@ test('Latent 无可用节点不提交，断流只读原作品，找回链接仅�
   await assert.rejects(generateLatentImage({ ...params, recoveryId: '../oops' }), /找回/);
   const images = await generateLatentImage({ ...params, recoveryId: 'art:pic' });
   assert.equal(images[0].sourceType, 'bytes');
-  assert.deepEqual(calls, ['GET /api/generate/status', 'GET /api/media/pic', 'GET /media/pic']);
+  assert.deepEqual(calls, ['GET /api/generate/status', 'GET /api/media/pic', 'GET /api/media/pic', 'GET /media/pic']);
+});
+
+test('Latent 取图允许存储跳转，原图断流自动取同一作品预览，不重发生图', async t => {
+  const { generateLatentImage } = await import('../../src/ui/api/latent-direct.js');
+  const { LATENT_PRESET } = await import('../../src/ui/api/moss-image.js');
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, method: options.method, redirect: options.redirect, auth: options.headers.Authorization });
+    if (url.endsWith('/status')) return Response.json({ workersOnline: 1 });
+    if (url.endsWith('/generate')) return Response.json({ id: 'a', status: 'succeeded', artworkId: 'abc' });
+    const png = Buffer.from(PNG_BASE64, 'base64');
+    if (url.endsWith('?size=preview')) return new Response(png);
+    if (url.endsWith('?size=original')) return new Response(png.subarray(0, 15), {
+      headers: { 'Content-Length': String(png.length) },
+    });
+    throw new TypeError('Failed to fetch');
+  });
+  const params = { preset: LATENT_PRESET, settings: { enableSmartRetry: true },
+    submissionKey: 'one-job', apiKey: 'key', prompt: '海边' };
+  const images = await generateLatentImage(params);
+  assert.equal(images[0].latentPreview, true);
+  assert.equal(Buffer.from(images[0].value).toString('base64'), PNG_BASE64);
+  assert.equal(calls.filter(call => call.method === 'POST').length, 1);
+  assert.ok(calls.slice(0, 2).every(call => call.redirect === 'error'));
+  assert.ok(calls.slice(2).every(call => call.method === 'GET' && call.redirect === 'follow'
+    && call.auth === 'Bearer key' && new URL(call.url).origin === 'https://latent.moe'));
+  assert.equal(calls.at(-1).url, 'https://latent.moe/api/media/abc?size=preview');
+});
+
+test('Latent 取消和无效密钥不会触发后续下载或重发', async t => {
+  const { generateLatentImage } = await import('../../src/ui/api/latent-direct.js');
+  const { LATENT_PRESET } = await import('../../src/ui/api/moss-image.js');
+  const controller = new AbortController();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push(options.method);
+    if (calls.length === 1) return new Response(null, { status: 401 });
+    controller.abort(new Error('cancelled'));
+    throw controller.signal.reason;
+  });
+  const params = { preset: LATENT_PRESET, settings: {}, recoveryId: 'art:abc', apiKey: 'key', signal: controller.signal };
+  await assert.rejects(generateLatentImage(params), /401/);
+  await assert.rejects(generateLatentImage(params), /cancelled/);
+  assert.deepEqual(calls, ['GET', 'GET']);
 });

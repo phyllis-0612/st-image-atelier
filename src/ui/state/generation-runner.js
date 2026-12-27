@@ -38,6 +38,10 @@ export function createGenerationRunner({ api, compat, store, uuid, runGalleryCle
   }
 
   async function generate(tag, mode, overrides = {}) {
+    if (overrides.recoveryTaskId?.startsWith('art:') && api.mode?.() !== 'direct') {
+      compat.notify?.('info', '请先切换到 MOSS 直连模式再取图。', '画笺');
+      return;
+    }
     if (overrides.requireIdle && hasActive(tag.tagId)) {
       compat.notify?.('info', '这张卡片已有任务正在生成或排队；如需再画一张，请使用「并行重 roll」。', '画笺');
       return;
@@ -66,6 +70,7 @@ export function createGenerationRunner({ api, compat, store, uuid, runGalleryCle
       attemptId,
       tagId: tag.tagId,
       requestMode: mode,
+      ...(recoveryTaskId?.startsWith('art:') ? { latentArtworkId: recoveryTaskId.slice(4) } : {}),
       ...(recoveryTaskId ? { recoveryTaskId, statusMessage: '正在读取原任务（不重新生图）…' } : {}),
       ...(recoveryFile ? { importedImage: true, statusMessage: '正在读取原图文件…' } : {}),
       parallel,
@@ -141,6 +146,7 @@ export function createGenerationRunner({ api, compat, store, uuid, runGalleryCle
           count: tag.count,
         },
         onProgress: progressAttempt => {
+          if (progressAttempt.latentArtworkId) optimisticAttempt.latentArtworkId = progressAttempt.latentArtworkId;
           notifications.progress(progressAttempt);
           const latest = store.state.tagStates.get(tag.tagId) || current;
           store.setTag(tag.tagId, upsertAttempt(latest, progressAttempt));
@@ -173,8 +179,8 @@ export function createGenerationRunner({ api, compat, store, uuid, runGalleryCle
       optimisticAttempt.errorCode = error.code;
       optimisticAttempt.errorMessage = error.message;
       const latest = store.state.tagStates.get(tag.tagId) || current;
-      notifications.failed(error, error.autoRetryCount ?? latest.attempts?.find(item => item.attemptId === attemptId)?.retryCount);
       const persisted = latest.attempts?.find(item => item.attemptId === attemptId);
+      notifications.failed(persisted?.latentArtworkId ? persisted : error, error.autoRetryCount ?? persisted?.retryCount);
       if (!persisted || ['queued', 'generating', 'downloading', 'saving'].includes(persisted.status)) {
         store.setTag(tag.tagId, upsertAttempt(latest, optimisticAttempt));
       }

@@ -114,6 +114,7 @@ export function createCard({
   onGenerate,
   onRecover,
   canRecover = () => false,
+  canResumeLatent = () => false,
   onImportOriginal,
   canImportOriginal = () => false,
   onAdjustRegenerate,
@@ -130,6 +131,32 @@ export function createCard({
   let renderedBody;
   let mediaCache;
   let currentView;
+  let resumeObserver;
+  let resumedArtwork;
+
+  function fetchExisting(attempt) {
+    resumeObserver?.disconnect();
+    resumedArtwork = attempt.latentArtworkId;
+    return onGenerate(tag, 'manual', {
+      requireIdle: true, provider: 'openai', presetId: attempt.presetId,
+      prompt: attempt.promptSnapshot ?? tag.prompt, recoveryTaskId: 'art:' + attempt.latentArtworkId,
+    });
+  }
+
+  // Only resume a visible legacy failure, once. Never scan or download a whole chat.
+  function resumeWhenVisible(attempt) {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      if (observer !== resumeObserver || resumedArtwork === attempt.latentArtworkId
+        || !entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      if (root.isConnected && currentView?.attempt?.attemptId === attempt.attemptId && canResumeLatent(attempt)) {
+        void fetchExisting(attempt);
+      }
+    });
+    resumeObserver = observer;
+    observer.observe(root);
+  }
   // Local browsing state: viewing history must not change the saved latest image.
   let selectedResultId;
 
@@ -314,6 +341,12 @@ export function createCard({
     const active = activeAttempts.length > 0;
     const mode = active && !(latest && hasParallelWork) ? 'active' : latest ? 'succeeded'
       : attempt && ['failed', 'interrupted', 'cancelled'].includes(attempt.status) ? 'failed' : 'idle';
+    const fetchOnly = mode === 'failed' && attempt.status !== 'cancelled'
+      && /^[a-z0-9_-]{1,160}$/i.test(attempt.latentArtworkId || '');
+    const resumeLegacy = fetchOnly && attempt.status === 'failed' && !state.historyUnavailable
+      && !state.tag?.resultIds?.length && !state.tag?.latestResultId
+      && attempt.errorMessage?.includes('下载原图：未收到完整响应')
+      && resumedArtwork !== attempt.latentArtworkId && canResumeLatent(attempt);
     const imageSrc = mode === 'succeeded' ? api.fileUrl(latest.resultId) : '';
     currentView = { latest, attempt, actualPrompt, actualNegativePrompt, size, imageSrc, metadata, available, imageIndex, newest };
     // 只比较实际画面需要的数据，不受其他卡片、更新时间、收藏或无关设置影响。
@@ -323,10 +356,14 @@ export function createCard({
       : mode === 'succeeded'
         ? [mode, latest.resultId, imageSrc, actualPrompt, size, available.map(item => item.resultId), imageIndex, canAdjust, metadata, duration, breakdown]
         : [mode, attempt?.status, attempt?.model, attempt?.errorMessage, Boolean(attempt),
-          size, ratioLabel, actualPrompt, canAdjust, Boolean(state.tag?.resultIds?.length)])
+          size, ratioLabel, actualPrompt, canAdjust, Boolean(state.tag?.resultIds?.length),
+          attempt?.latentArtworkId, attempt?.presetId, resumeLegacy])
       + JSON.stringify([recovery.recover, recovery.importOriginal])
       + JSON.stringify(activeAttempts.map(item => [item.attemptId, item.status, item.statusMessage, item.model, item.presetNameSnapshot, item.parameters?.size]));
     if (signature === renderedSignature) return;
+    resumeObserver?.disconnect();
+    resumeObserver = null;
+    if (resumeLegacy) resumeWhenVisible(attempt);
     const promptOpen = root.querySelector?.('.stia-prompt')?.open || false;
     const details = () => {
       const element = promptDetails(actualPrompt);
@@ -390,7 +427,7 @@ export function createCard({
       completion.className = 'stia-card__completion';
       const done = document.createElement('span');
       done.className = 'stia-success';
-      done.textContent = '✓ 已完成';
+      done.textContent = latest.latentPreview ? '✓ 已完成 · 预览图' : '✓ 已完成';
       const doneInfo = document.createElement('span');
       doneInfo.className = 'stia-card__done';
       doneInfo.append(done);
@@ -473,17 +510,20 @@ export function createCard({
       root.classList.add('stia-card--failed');
       body.append(statusHeading(
         '×',
-        attempt.status === 'failed' ? '生成失败' : STATUS_TEXT[attempt.status],
-        attempt.errorMessage || '请稍后重试',
+        fetchOnly ? '已出图，取图未完成' : attempt.status === 'failed' ? '生成失败' : STATUS_TEXT[attempt.status],
+        fetchOnly && attempt.errorMessage?.includes('从私人作品库下载后导入')
+          ? '重新取图只读取这张作品，不会再次生图。' : attempt.errorMessage || '请稍后重试',
         'is-danger',
       ));
       const actions = document.createElement('div');
       actions.className = 'stia-actions stia-actions--fill';
-      actions.append(button('重试', 'stia-button--primary stia-card__act-main', () => {
+      actions.append(button(fetchOnly ? '重新取图' : '重试', 'stia-button--primary stia-card__act-main', () => {
+        if (fetchOnly) return fetchExisting(attempt);
         onGenerate(tag, 'manual', { requireIdle: true });
       }, '↻'));
       if (canAdjust) actions.append(button('调整后重绘', 'stia-card__act-adjust', adjustRegenerate, '✎'));
       actions.append(...moreActions([
+        fetchOnly && button('重新生成', 'stia-button--ghost', () => onGenerate(tag, 'manual', { requireIdle: true }), '↻'),
         onOpenSettings && button('换 Key / 预设', 'stia-button--ghost', onOpenSettings, '⚙'),
         ...recoveryButtons(recovery),
         onRemove && removeButton(),
@@ -521,5 +561,5 @@ export function createCard({
     renderedSignature = signature;
   }
 
-  return { root, render, updateTag(nextTag) { tag = nextTag; } };
+  return { root, render, disconnect: () => resumeObserver?.disconnect(), updateTag(nextTag) { tag = nextTag; } };
 }

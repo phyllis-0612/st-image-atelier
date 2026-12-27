@@ -44,10 +44,10 @@ export function imageMetadata(result = {}, attempt = {}) {
   return {
     presetName: result?.presetNameSnapshot || attempt?.presetNameSnapshot
       || (provider === 'novelai' || result?.presetId === 'novelai' ? 'NovelAI' : '预设未记录'),
-    quality: provider === 'novelai' || result?.presetId === 'novelai' ? '不适用'
+    quality: result?.latentPreview ? '预览图' : provider === 'novelai' || result?.presetId === 'novelai' ? '不适用'
       : quality === null ? '未发送' : String(quality || '未记录'),
     model: result?.apiModel || attempt?.model || '未知模型',
-    size: String(result?.parameters?.size || attempt?.parameters?.size || '')
+    size: result?.latentPreview ? '' : String(result?.parameters?.size || attempt?.parameters?.size || '')
       .replace(/(\d)x(\d)/gi, '$1×$2'),
   };
 }

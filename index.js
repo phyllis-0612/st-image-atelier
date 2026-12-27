@@ -85,6 +85,10 @@ const actions = {
   // Shown only to people who switched them on (设置 → 行为): most never need them.
   canImportOriginal: () => store.state.settings.showRecoveryTools === true
     && api.mode() === 'direct' && store.state.settings.generationProvider !== 'novelai',
+  canResumeLatent: attempt => store.state.settings.enabled && api.mode() === 'direct'
+    && store.state.settings.generationProvider === 'openai'
+    && store.state.preset?.hasApiKey && store.state.preset.id === attempt.presetId
+    && isMossPreset(store.state.preset) && isLatentUrl(store.state.preset.baseUrl),
   canRecover: () => store.state.settings.showRecoveryTools === true
     && api.mode() === 'direct' && store.state.settings.generationProvider !== 'novelai'
     && (isMossPreset(store.state.preset) && isLatentUrl(store.state.preset?.baseUrl)
