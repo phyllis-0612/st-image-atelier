@@ -1352,7 +1352,9 @@ export function createDirectApiClient({
       const [removed] = namespace.presets.splice(index, 1);
       setApiKey(removed.id, '');
       if (namespace.activePresetId === removed.id) {
-        namespace.activePresetId = namespace.presets[Math.min(index, namespace.presets.length - 1)].id;
+        const sameGroup = namespace.presets.filter(item => isMossPreset(item) === isMossPreset(removed));
+        const candidates = sameGroup.length ? sameGroup : namespace.presets;
+        namespace.activePresetId = candidates[Math.min(index, candidates.length - 1)].id;
       }
       await savePreferences();
       return {

@@ -323,7 +323,7 @@
 
 .stia-engine-switch {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
   padding: 5px;
   background: var(--stia-elevated);
@@ -1572,6 +1572,14 @@
   background: var(--stia-input);
   border: 1px solid var(--stia-border-subtle);
   border-radius: var(--stia-radius);
+}
+
+.stia-engine-switch > .stia-button,
+.stia-moss-templates > .stia-button {
+  min-width: 0;
+  padding-inline: 4px;
+  font-size: clamp(12px, 3.3vw, 14px);
+  white-space: nowrap;
 }
 
 .stia-engine-switch > .stia-button {

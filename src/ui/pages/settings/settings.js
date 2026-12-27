@@ -303,14 +303,11 @@ export function createToolPanel({ api, store, notify }) {
     mossHint.textContent = official
       ? '一次一张，返回 PNG 链接；提示词最多 4000 字符。直连需要接口和图床允许跨域。'
       : '请使用中转站的模型名。可在高级设置里调整生图路径、图片返回格式和额外参数，选填参数以站点支持为准。';
-    generationMossHint.textContent = official
-      ? 'MOSS-Image 固定生成一张，不发送质量参数。负向提示词、步数等在「接口 → MOSS-Image 参数」中设置。'
-      : 'MOSS 中转默认不发送质量和张数。可在「接口」中设置 MOSS 参数。';
+    generationMossHint.textContent = 'MOSS-Image 参数可在「接口」中设置。';
     defaultQualityField.hidden = defaultCountField.hidden = moss;
     responseFormatField.hidden = extraBodyField.hidden = official || latent;
     if (latent) {
       mossHint.textContent = 'Latent · MOSS-Image，填写 Latent Key 后保存即可。提示词最多 2000 字符；每次一张，同一账号只能同时生成一张。';
-      generationMossHint.textContent = '正文指定比例时优先使用对应横图、竖图或方图。步数和种子可在「接口 → MOSS-Image 参数」中调整。';
     }
     generationMossHint.hidden = !moss;
     defaultSize.querySelector('option[value="auto"]').disabled = official;
@@ -404,7 +401,10 @@ export function createToolPanel({ api, store, notify }) {
   let artistPresets = [];
   let activeArtistPresetId = '';
   let novelAiConfig = null;
-  let openAiExecutionMode = 'direct';
+  let currentEngine = 'openai';
+  let gptMode = 'direct';
+  let editingMoss = false;
+  let presetDirty = false;
   let generationSaveHint = null;
   let generationSaveButton = null;
 
@@ -607,13 +607,15 @@ export function createToolPanel({ api, store, notify }) {
   });
 
   function updateModelList(models, selectedValue = '') {
-    const values = (models || []).map(item => item.id).filter(Boolean);
+    const values = (models || []).map(item => item.id).filter(id =>
+      id && (api.mode() === 'server' || relayTemplate || isMossImage(id) === editingMoss));
     if (selectedValue && !values.includes(selectedValue)) values.unshift(selectedValue);
     model.replaceChildren();
     if (relayTemplate || !values.length) {
       const option = document.createElement('option');
       option.value = '';
-      option.textContent = relayTemplate ? '手动填写模型名' : '拉取模型或选择内置 MOSS-Image';
+      option.textContent = relayTemplate ? '手动填写模型名'
+        : editingMoss || api.mode() === 'server' ? '拉取模型或选择内置 MOSS-Image' : '请先拉取模型';
       model.append(option);
     }
     for (const value of values) {
@@ -633,7 +635,7 @@ export function createToolPanel({ api, store, notify }) {
       option.textContent = label + ' · ' + id;
       builtins.append(option);
     }
-    if (builtins.children.length) model.append(builtins);
+    if ((editingMoss || api.mode() === 'server') && builtins.children.length) model.append(builtins);
     model.value = selectedValue || (relayTemplate ? values.find(isMossImage) : values[0]) || '';
     syncMossControls();
   }
@@ -767,6 +769,8 @@ export function createToolPanel({ api, store, notify }) {
   function loadPresetFields(preset) {
     if (!preset) return;
     activePresetId = preset.id;
+    editingMoss = api.mode() === 'direct' && isMossPreset(preset);
+    presetDirty = false;
     presetSelector.value = preset.id;
     updateBackupSelector();
     presetName.value = preset.name || '';
@@ -824,7 +828,9 @@ export function createToolPanel({ api, store, notify }) {
 
   function updatePresetSelector(activeId = activePresetId) {
     presetSelector.replaceChildren();
+    const moss = isMossPreset(presets.find(p => p.id === activeId));
     for (const preset of presets) {
+      if (api.mode() === 'direct' && isMossPreset(preset) !== moss) continue;
       const option = document.createElement('option');
       option.value = preset.id;
       option.textContent = preset.name;
@@ -881,6 +887,7 @@ export function createToolPanel({ api, store, notify }) {
     if (index >= 0) presets[index] = preset;
     else presets.push(preset);
     updatePresetSelector(preset.id);
+    presetDirty = false;
     setGenerationParametersDirty(false);
     return preset;
   }
@@ -931,12 +938,17 @@ export function createToolPanel({ api, store, notify }) {
   modelRow.append(model, fetchModels);
   const modelField = field('模型', modelRow);
 
-  const createPreset = action('新建', () => addPreset(createPreset));
-  const createLatent = action('新建 Latent 预设', () => addPreset(createLatent, 'latent'));
-  const createRelay = action('新建 MOSS 中转预设', () => addPreset(createRelay, 'moss-relay'));
-  const createMoss = action('新建 MOSS 官方预设', () => addPreset(createMoss, 'moss'));
+  const createPreset = action('新建', () => {
+    if (currentEngine !== 'moss') return addPreset(createPreset);
+    mossActions.hidden = !mossActions.hidden;
+    createPreset.setAttribute('aria-expanded', String(!mossActions.hidden));
+  });
+  const createLatent = action('Latent', () => addPreset(createLatent, 'latent'));
+  const createRelay = action('第三方中转', () => addPreset(createRelay, 'moss-relay'));
+  const createMoss = action('MOSS 官方', () => addPreset(createMoss, 'moss'));
   const mossActions = document.createElement('div');
-  mossActions.className = 'stia-actions stia-actions--fill';
+  mossActions.className = 'stia-actions stia-actions--fill stia-moss-templates';
+  mossActions.hidden = true;
   mossActions.append(createLatent, createRelay, createMoss);
   createMoss.classList.add('stia-button--ghost');
   async function addPreset(trigger, template) {
@@ -950,6 +962,7 @@ export function createToolPanel({ api, store, notify }) {
       activePresetId = preset.id;
       updatePresetSelector(preset.id);
       loadPresetFields(preset);
+      setProvider(editingMoss ? 'moss' : 'openai');
       store.set({ preset });
       status.textContent = {
         latent: '已新建 Latent 预设，填写 Latent API Key 后保存即可。',
@@ -969,6 +982,7 @@ export function createToolPanel({ api, store, notify }) {
       activePresetId = preset.id;
       updatePresetSelector(preset.id);
       loadPresetFields(preset);
+      setProvider(editingMoss ? 'moss' : 'openai');
       store.set({ preset });
       status.textContent = '预设已删除';
     });
@@ -990,6 +1004,7 @@ export function createToolPanel({ api, store, notify }) {
       const local = presets.find(item => item.id === selected.id);
       const preset = { ...local, ...selected };
       loadPresetFields(preset);
+      setProvider(editingMoss ? 'moss' : 'openai');
       store.set({ preset });
       status.textContent = `已切换到“${preset.name}”`;
     });
@@ -1149,12 +1164,15 @@ export function createToolPanel({ api, store, notify }) {
   engineSwitch.className = 'stia-engine-switch';
   const openAiEngine = action('GPT / OpenAI', async () => run(openAiEngine, () => changeProvider('openai')));
   const novelAiEngine = action('NovelAI', async () => run(novelAiEngine, () => changeProvider('novelai')));
-  engineSwitch.append(openAiEngine, novelAiEngine);
+  const mossEngine = action('MOSS', async () => run(mossEngine, () => changeProvider('moss')));
+  engineSwitch.append(openAiEngine, novelAiEngine, mossEngine);
 
   const apiSection = document.createElement('section');
   apiSection.className = 'stia-section';
   const apiTitle = document.createElement('h3');
-  apiTitle.innerHTML = '<span aria-hidden="true">▤</span> API 配置';
+  const apiHeading = document.createTextNode('API 配置');
+  apiTitle.innerHTML = '<span aria-hidden="true">▤</span> ';
+  apiTitle.append(apiHeading);
   const apiGrid = document.createElement('div');
   apiGrid.className = 'stia-form-stack';
   const presetField = field('API 预设', presetRow);
@@ -1513,60 +1531,107 @@ export function createToolPanel({ api, store, notify }) {
   );
   advanced.append(advancedSummary, advancedGrid);
 
-  function setProvider(provider, announce = true) {
-    const isNovelAi = provider === 'novelai';
-    const wasNovelAi = generationProvider.value === 'novelai';
-    if (isNovelAi && !wasNovelAi) openAiExecutionMode = executionMode.value || 'direct';
-    if (!isNovelAi && wasNovelAi) executionMode.value = openAiExecutionMode;
-    generationProvider.value = isNovelAi ? 'novelai' : 'openai';
-    apiSection.hidden = isNovelAi;
-    generationSection.hidden = isNovelAi;
-    advanced.hidden = isNovelAi;
-    novelAiSection.hidden = !isNovelAi;
-    // NovelAI keeps its image options beside its connection settings, so 画面 has nothing to show.
-    tabButtons.get('image').hidden = isNovelAi;
-    if (isNovelAi && currentPane === 'image' && !overlay.hidden) showTab('api');
-    openAiEngine.classList.toggle('stia-button--primary', !isNovelAi);
-    novelAiEngine.classList.toggle('stia-button--primary', isNovelAi);
-    openAiEngine.setAttribute('aria-pressed', String(!isNovelAi));
-    novelAiEngine.setAttribute('aria-pressed', String(isNovelAi));
-    executionMode.disabled = isNovelAi;
-    if (isNovelAi) executionMode.value = 'direct';
-    syncBackupControls();
-    mossActions.hidden = createPreset.disabled = !isNovelAi && executionMode.value === 'server';
-    deletePreset.disabled = !isNovelAi && executionMode.value === 'server';
-    health.textContent = isNovelAi
-      ? '● NovelAI 兼容接口已就绪'
-      : api.mode() === 'server'
-        ? '● Server Plugin 已连接'
-        : '● 免服务端模式已就绪';
-    store.set({
-      settings: {
-        ...store.state.settings,
-        generationProvider: isNovelAi ? 'novelai' : 'openai',
-        ...(isNovelAi ? { executionMode: 'direct' } : {}),
-      },
+  for (const section of [apiSection, advanced, generationSection]) {
+    section.addEventListener('input', event => {
+      if (event.target !== presetSelector && event.target !== executionMode) presetDirty = true;
     });
-    if (announce) {
-      status.className = 'stia-status';
-      status.textContent = isNovelAi
-        ? '已切换到 NovelAI；保存配置后，正文中的生图标签将使用 NAI'
-        : '已切换到 GPT / OpenAI-compatible 生图';
-    }
   }
 
-  async function changeProvider(provider) {
-    setProvider(provider, false);
+  function setProvider(provider) {
     const isNovelAi = provider === 'novelai';
-    const nextSettings = await api.updateSettings({
-      generationProvider: isNovelAi ? 'novelai' : 'openai',
-      executionMode: isNovelAi ? 'direct' : executionMode.value,
-    });
-    store.set({ settings: nextSettings });
-    status.className = 'stia-status';
-    status.textContent = isNovelAi
-      ? '已切换到 NovelAI；正文中的生图标签将使用当前 NAI 配置'
-      : '已切换到 GPT / OpenAI-compatible 生图';
+    const moss = provider === 'moss';
+    currentEngine = provider;
+    // MOSS uses the direct preset pipeline, including the existing queue and gallery.
+    generationProvider.value = isNovelAi ? 'novelai' : 'openai';
+    apiSection.hidden = advanced.hidden = isNovelAi;
+    generationSection.hidden = isNovelAi || moss;
+    novelAiSection.hidden = !isNovelAi;
+    apiHeading.textContent = moss ? 'MOSS-Image 配置' : 'API 配置';
+    // Keep a single copy of the size controls and a single save action in MOSS.
+    (moss ? mossGrid : generationGrid).prepend(defaultSizeField, latentSizeField);
+    mossFields.open = moss;
+    tabButtons.get('image').hidden = isNovelAi || moss;
+    if (provider !== 'openai' && currentPane === 'image') showTab('api');
+    for (const [button, id] of [[openAiEngine, 'openai'], [novelAiEngine, 'novelai'], [mossEngine, 'moss']]) {
+      button.classList.toggle('stia-button--primary', id === provider);
+      button.setAttribute('aria-pressed', String(id === provider));
+    }
+    executionMode.disabled = isNovelAi || moss;
+    executionMode.closest('label').hidden = moss;
+    executionMode.value = provider === 'openai' ? gptMode : 'direct';
+    mossActions.hidden = true;
+    if (moss) createPreset.setAttribute('aria-expanded', 'false');
+    else createPreset.removeAttribute('aria-expanded');
+    createPreset.disabled = deletePreset.disabled = executionMode.value === 'server';
+    syncBackupControls();
+    health.textContent = isNovelAi ? '● NovelAI 兼容接口已就绪'
+      : moss ? '● MOSS-Image · 免服务端直连'
+      : api.mode() === 'server' ? '● Server Plugin 已连接' : '● 免服务端模式已就绪';
+  }
+
+  async function selectEnginePreset(engine, settings) {
+    const data = await api.getPresets();
+    const items = data.items || [];
+    const moss = engine === 'moss';
+    const group = items.filter(item => api.mode() === 'server' || isMossPreset(item) === moss);
+    const lastId = moss ? settings.lastMossPresetId : settings.lastGptPresetId;
+    let preset = group.find(item => item.id === data.activePresetId)
+      || group.find(item => item.id === lastId)
+      || group.find(item => item.hasApiKey) || group[0];
+    if (!preset) {
+      if (api.mode() === 'server') throw new Error('增强模式没有可用的 API 预设');
+      preset = await api.createPreset(moss ? { name: 'Latent · MOSS-Image', template: 'latent' } : { name: 'GPT / OpenAI' });
+      items.push(preset);
+    } else if (preset.id !== data.activePresetId) {
+      preset = await api.selectPreset(preset.id);
+    }
+    presets = items;
+    activePresetId = preset.id;
+    updatePresetSelector(preset.id);
+    loadPresetFields(preset);
+    return preset;
+  }
+
+  async function changeProvider(engine) {
+    if (engine === currentEngine) {
+      status.textContent = '';
+      return;
+    }
+    const buttons = [openAiEngine, novelAiEngine, mossEngine];
+    for (const button of buttons) button.disabled = true;
+    const previousMode = api.mode();
+    const previousProvider = generationProvider.value;
+    let switching = false;
+    try {
+      if (currentEngine !== 'novelai' && presetDirty) await saveCurrentPreset();
+      if (currentEngine === 'openai') gptMode = previousMode;
+      const mode = engine === 'openai' ? gptMode : 'direct';
+      const remember = {};
+      if (mode === 'direct') {
+        remember.gptExecutionMode = gptMode;
+        if (previousMode === 'direct' && currentEngine !== 'novelai') {
+          remember[editingMoss ? 'lastMossPresetId' : 'lastGptPresetId'] = activePresetId;
+        }
+      }
+      switching = true;
+      const settings = await api.updateSettings({
+        generationProvider: engine === 'novelai' ? 'novelai' : 'openai', executionMode: mode, ...remember,
+      });
+      const preset = engine === 'novelai' ? store.state.preset : await selectEnginePreset(engine, settings);
+      if (previousMode !== mode) syncSettingsControls(settings);
+      store.set({ settings, preset });
+      setProvider(engine);
+      status.textContent = engine === 'novelai' ? '已切换到 NovelAI'
+        : engine === 'moss' && !preset.hasApiKey ? '已切换到 MOSS。填写当前预设的 Key，或点「新建」选择其他站点。'
+        : '已切换到“' + preset.name + '”';
+    } catch (error) {
+      if (switching) {
+        await api.updateSettings({ generationProvider: previousProvider, executionMode: previousMode });
+      }
+      throw error;
+    } finally {
+      for (const button of buttons) button.disabled = false;
+    }
   }
 
   novelAiSmea.addEventListener('change', () => {
@@ -1614,13 +1679,9 @@ export function createToolPanel({ api, store, notify }) {
         galleryMaxCount: Number(cleanupCount.value) || 200,
       });
       if (provider === 'openai' && previousMode !== requestedMode) {
-        const presetData = await api.getPresets();
-        presets = presetData.items || [];
-        preset = presets.find(item => item.id === presetData.activePresetId) || presets[0];
-        if (!preset) throw new Error('切换运行模式后没有可用的 API 预设');
-        activePresetId = preset.id;
-        updatePresetSelector(preset.id);
-        loadPresetFields(preset);
+        preset = await selectEnginePreset('openai', nextSettings);
+        gptMode = requestedMode;
+        syncSettingsControls(nextSettings);
       }
       store.set({
         settings: nextSettings,
@@ -1628,12 +1689,8 @@ export function createToolPanel({ api, store, notify }) {
         novelAi: savedNovelAi,
         artistPreset: savedArtist,
       });
-      const healthData = await api.health();
-      health.textContent = provider === 'novelai'
-        ? '● NovelAI 兼容接口已就绪'
-        : healthData.mode === 'direct'
-          ? '● 免服务端模式已就绪'
-          : '● Server Plugin 已连接';
+      await api.health();
+      setProvider(currentEngine);
       health.classList.add('is-ready');
       status.textContent = provider === 'novelai'
         ? `NovelAI 配置与画师串“${savedArtist.name}”已保存`
@@ -1641,6 +1698,28 @@ export function createToolPanel({ api, store, notify }) {
           ? `API 预设“${preset.name}”已保存`
           : '设置已保存；当前为 Server Plugin 增强模式';
     });
+  }
+
+  function syncSettingsControls(settings) {
+    enabled.checked = settings.enabled;
+    autoGenerate.checked = settings.autoGenerate;
+    enablePromptOverrideRegenerate.checked = settings.enablePromptOverrideRegenerate === true;
+    showRecoveryTools.checked = settings.showRecoveryTools === true;
+    enableSmartRetry.checked = settings.enableSmartRetry === true;
+    keepWaitingOnTimeout.checked = settings.keepWaitingOnTimeout !== false;
+    const backupOptions = normalizeBackupSettings(settings);
+    enableBackupPreset.checked = backupOptions.enableBackupPreset;
+    backupWaitSeconds.value = String(backupOptions.backupWaitSeconds);
+    updateBackupSelector(backupOptions.backupPresetId);
+    themeMode.value = ['tavern', 'light', 'dark'].includes(settings.themeMode)
+      ? settings.themeMode
+      : 'tavern';
+    cleanupByAge.checked = settings.galleryCleanupByAge === true;
+    cleanupDays.value = String(settings.galleryMaxAgeDays || 7);
+    cleanupByCount.checked = settings.galleryCleanupByCount === true;
+    cleanupCount.value = String(settings.galleryMaxCount || 200);
+    syncCleanupControls();
+    allowHttp.checked = settings.allowHttp;
   }
 
   async function load() {
@@ -1660,37 +1739,13 @@ export function createToolPanel({ api, store, notify }) {
       updatePresetSelector(preset.id);
       updateArtistSelector(artistPreset.id);
       const provider = settings.generationProvider === 'novelai' ? 'novelai' : 'openai';
-      health.textContent = provider === 'novelai'
-        ? '● NovelAI 兼容接口已就绪'
-        : healthData.mode === 'direct'
-          ? '● 免服务端模式已就绪'
-          : '● Server Plugin 已连接';
       health.classList.add('is-ready');
-      enabled.checked = settings.enabled;
-      autoGenerate.checked = settings.autoGenerate;
-      enablePromptOverrideRegenerate.checked = settings.enablePromptOverrideRegenerate === true;
-      showRecoveryTools.checked = settings.showRecoveryTools === true;
-      enableSmartRetry.checked = settings.enableSmartRetry === true;
-      keepWaitingOnTimeout.checked = settings.keepWaitingOnTimeout !== false;
-      const backupOptions = normalizeBackupSettings(settings);
-      enableBackupPreset.checked = backupOptions.enableBackupPreset;
-      backupWaitSeconds.value = String(backupOptions.backupWaitSeconds);
-      updateBackupSelector(backupOptions.backupPresetId);
-      themeMode.value = ['tavern', 'light', 'dark'].includes(settings.themeMode)
-        ? settings.themeMode
-        : 'tavern';
-      cleanupByAge.checked = settings.galleryCleanupByAge === true;
-      cleanupDays.value = String(settings.galleryMaxAgeDays || 7);
-      cleanupByCount.checked = settings.galleryCleanupByCount === true;
-      cleanupCount.value = String(settings.galleryMaxCount || 200);
-      syncCleanupControls();
+      syncSettingsControls(settings);
       executionMode.value = provider === 'novelai'
         ? 'direct'
         : settings.executionMode || healthData.mode || 'direct';
-      openAiExecutionMode = settings.executionMode || healthData.mode || 'direct';
-      allowHttp.checked = settings.allowHttp;
-      mossActions.hidden = createPreset.disabled = executionMode.value === 'server';
-      deletePreset.disabled = executionMode.value === 'server';
+      gptMode = provider === 'novelai' || (api.mode() === 'direct' && isMossPreset(preset))
+        ? settings.gptExecutionMode || 'direct' : executionMode.value;
       loadPresetFields(preset);
       loadNovelAiFields(novelAiData.config);
       loadArtistFields(artistPreset);
@@ -1703,7 +1758,7 @@ export function createToolPanel({ api, store, notify }) {
         artistPreset,
         serviceError: null,
       });
-      setProvider(provider, false);
+      setProvider(provider === 'novelai' ? provider : editingMoss ? 'moss' : 'openai');
     } catch (error) {
       health.textContent = api.mode() === 'server'
         ? '○ Server Plugin 未连接'
@@ -1716,9 +1771,8 @@ export function createToolPanel({ api, store, notify }) {
   }
 
   executionMode.addEventListener('change', () => {
-    if (generationProvider.value === 'openai') openAiExecutionMode = executionMode.value;
     const serverMode = executionMode.value === 'server';
-    mossActions.hidden = createPreset.disabled = serverMode;
+    createPreset.disabled = serverMode;
     deletePreset.disabled = serverMode;
     syncBackupControls();
   });
