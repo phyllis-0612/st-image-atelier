@@ -1,4 +1,3 @@
-import { LATENT_PRESET, LATENT_PATH, isLatentUrl, latentSize } from './moss-image.js';
 import { startGenerationTimeout } from '../../shared/generation-timeout.js';
 import { runGenerationWithRetry } from '../../shared/generation-retry.js';
 import {
@@ -501,42 +500,6 @@ async function fetchNovelAi(url, options, timeoutMs, maxImageBytes, wait = {}) {
   } finally {
     clearDeadline();
     externalSignal?.removeEventListener('abort', abort);
-  }
-}
-
-// Latent's compatibility endpoint delivers a ZIP with the PNG. Its model field is ignored;
-// never mix the user's NovelAI key, artist presets or quality tags into a Latent request.
-export async function generateLatentImage({ preset, apiKey, prompt, size, settings, signal, onTimeout }) {
-  if (!apiKey) throw new DirectError('API_KEY_MISSING');
-  const fail = message => new DirectError('VALIDATION_FAILED', message, 400, false, message);
-  if (!isLatentUrl(preset.baseUrl)) throw fail('Latent 地址不匹配');
-  const input = String(prompt ?? '').trim();
-  if (!input || Array.from(input).length > 2000) throw fail('Latent 提示词须为 1–2000 字符，请调整后生成');
-  const { seed, num_inference_steps: steps = 4 } = preset.extraBody || {};
-  if (!Number.isInteger(steps) || steps < 4 || steps > 8) throw fail('Latent 步数须为 4–8 的整数');
-  if (seed != null && (!Number.isSafeInteger(seed) || seed < 0)) throw fail('Latent 种子须为非负安全整数');
-  const [width, height] = latentSize(size || preset.defaultSize).split('x').map(Number);
-  const body = { input, model: 'nai-diffusion-4-5-full',
-    parameters: { width, height, steps, sampler: 'k_euler', ...(seed != null ? { seed } : {}) } };
-  try {
-    // A disconnected job can still complete and consume quota. Never resubmit automatically.
-    return await fetchNovelAi(LATENT_PRESET.baseUrl + LATENT_PATH, {
-      method: 'POST', signal,
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
-      body: JSON.stringify(body),
-    }, preset.timeoutMs, settings.maxImageBytes || 30 * 1024 * 1024,
-    { keepWaiting: settings.keepWaitingOnTimeout !== false, onTimeout });
-  } catch (error) {
-    const hints = {
-      400: '请检查提示词、尺寸和步数',
-      401: '请检查 Latent API Key',
-      403: '请检查 Latent API Key 和访问权限',
-      402: '本周额度已用完或作品库已满',
-      429: '已有任务在生成或队列已满，请稍后再试',
-    };
-    const message = 'Latent' + (error.status ? '（' + error.status + '）' : '：')
-      + (hints[error.status] || '未收到完整图片，任务可能仍会完成。请先检查 Latent 私人作品库，重试会重新生图。');
-    throw new DirectError(error.code || 'UPSTREAM_HTTP_ERROR', message, error.status, false, message);
   }
 }
 

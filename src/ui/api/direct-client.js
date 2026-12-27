@@ -17,7 +17,8 @@ import {
   listModelsDirect,
   recoverFluxPortImages,
 } from './openai-direct.js';
-import { generateNovelAiImages, generateLatentImage } from './novelai-direct.js';
+import { generateNovelAiImages } from './novelai-direct.js';
+import { generateLatentImage } from './latent-direct.js';
 import {
   createSillyTavernGalleryMetadataStore,
   normalizeGalleryRecord,
@@ -626,6 +627,7 @@ export function createDirectApiClient({
     if (provider === 'novelai' && !artistPreset) {
       throw new DirectError('PRESET_NOT_CONFIGURED', '找不到所选画师串预设');
     }
+    const latent = isMossPreset(preset) && isLatentUrl(preset.baseUrl);
     const recoveryTaskId = input.recoveryTaskId;
     const recoveryFile = input.recoveryFile;
     const apiKey = recoveryFile ? '' : provider === 'novelai' ? getNovelAiKey() : getApiKey(preset.id);
@@ -652,7 +654,7 @@ export function createDirectApiClient({
       attemptId: input.attemptId,
       tagId: input.tagId,
       requestMode: input.requestMode,
-      ...(recoveryTaskId ? { recoveryTaskId, statusMessage: '正在读取流港原任务（不重新生图）…' } : {}),
+      ...(recoveryTaskId ? { recoveryTaskId, statusMessage: '正在读取原任务（不重新生图）…' } : {}),
       ...(recoveryFile ? { importedImage: true, statusMessage: '正在读取原图文件…' } : {}),
       parallel: input.parallel === true,
       backupForAttemptId: input.backupForAttemptId || null,
@@ -733,6 +735,17 @@ export function createDirectApiClient({
           throw fail('文件不是可读取的 PNG、JPEG 或 WebP 图片');
         }
         sources = [{ sourceType: 'bytes', value: bytes, generationIndex: 0 }];
+      } else if (latent) {
+        const size = latentSize(requestedSize);
+        Object.assign(attempt.parameters, { size, quality: null, count: 1 });
+        attempt.model = LATENT_PRESET.selectedModel;
+        attempt.negativePromptSnapshot = '';
+        attempt.generationSeed = preset.extraBody?.seed ?? null;
+        sources = await generateLatentImage({
+          preset, apiKey, prompt: input.prompt, size, settings, signal: controller.signal,
+          submissionKey: uuid(), recoveryId: recoveryTaskId, onPolling, onReceive, onTimeout,
+          onIds: ids => Object.assign(attempt, ids),
+        });
       } else if (recoveryTaskId) {
         sources = await recoverFluxPortImages({
           preset, apiKey, taskId: recoveryTaskId, signal: controller.signal,
@@ -756,15 +769,6 @@ export function createDirectApiClient({
         attempt.resolvedPrompt = generated.resolvedPrompt;
         attempt.resolvedNegativePrompt = generated.resolvedNegativePrompt;
         attempt.generationSeed = generated.seed;
-      } else if (isMossPreset(preset) && isLatentUrl(preset.baseUrl)) {
-        const size = latentSize(requestedSize);
-        Object.assign(attempt.parameters, { size, quality: null, count: 1 });
-        attempt.model = LATENT_PRESET.selectedModel;
-        attempt.negativePromptSnapshot = '';
-        attempt.generationSeed = preset.extraBody?.seed ?? null;
-        sources = await generateLatentImage({
-          preset, apiKey, prompt: input.prompt, size, settings, signal: controller.signal, onTimeout,
-        });
       } else {
         sources = await generateImages({
           preset,

@@ -39,7 +39,7 @@ export const MOSS_RELAY_PRESET = {
   extraBody: {},
 };
 
-export const LATENT_PATH = '/api/novelai/ai/generate-image';
+export const LATENT_PATH = '/api/generate';
 export const LATENT_PRESET = {
   ...MOSS_RELAY_PRESET,
   baseUrl: 'https://latent.moe',

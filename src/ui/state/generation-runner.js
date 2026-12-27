@@ -66,7 +66,7 @@ export function createGenerationRunner({ api, compat, store, uuid, runGalleryCle
       attemptId,
       tagId: tag.tagId,
       requestMode: mode,
-      ...(recoveryTaskId ? { recoveryTaskId, statusMessage: '正在读取流港原任务（不重新生图）…' } : {}),
+      ...(recoveryTaskId ? { recoveryTaskId, statusMessage: '正在读取原任务（不重新生图）…' } : {}),
       ...(recoveryFile ? { importedImage: true, statusMessage: '正在读取原图文件…' } : {}),
       parallel,
       backupForAttemptId: overrides.backupForAttemptId || null,

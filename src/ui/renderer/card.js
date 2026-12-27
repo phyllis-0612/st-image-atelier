@@ -199,7 +199,7 @@ export function createCard({
   // 找回 reads a finished gateway task again; 导入 stores a file the user downloaded. Neither generates.
   function recoveryButtons({ recover, importOriginal }) {
     const buttons = [];
-    if (recover) buttons.push(button('找回流港图片', 'stia-button--ghost', () => onRecover(tag), '⇩'));
+    if (recover) buttons.push(button(recover === 'latent' ? '找回 Latent 图片' : '找回流港图片', 'stia-button--ghost', () => onRecover(tag), '⇩'));
     if (importOriginal) buttons.push(button('导入原图', 'stia-button--ghost', () => onImportOriginal(tag), '↑'));
     return buttons;
   }
@@ -290,7 +290,7 @@ export function createCard({
       || '';
     const recoveringNow = activeAttempts.some(item => item.recoveryTaskId || item.importedImage);
     const recovery = {
-      recover: typeof onRecover === 'function' && canRecover() && !recoveringNow,
+      recover: typeof onRecover === 'function' && !recoveringNow && canRecover(),
       importOriginal: typeof onImportOriginal === 'function' && canImportOriginal() && !recoveringNow,
     };
     const canAdjust = getSettings()?.enablePromptOverrideRegenerate === true

@@ -215,5 +215,8 @@ test('已出图卡片：翻页和状态同一行，尺寸并入参数行，找�
   });
   assert.ok(findButton(withTools.root, '更多'));
   assert.ok(findButton(withTools.root, '找回流港图片'));
+  const latent = extrasCard(state, { onRecover: () => {}, canRecover: () => 'latent' });
+  assert.ok(findButton(latent.root, '找回 Latent 图片'));
+  assert.equal(findButton(latent.root, '找回流港图片'), undefined);
   assert.ok(findButton(withTools.root, '导入原图'));
 });

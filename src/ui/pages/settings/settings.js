@@ -526,8 +526,8 @@ export function createToolPanel({ api, store, notify }) {
     void persistBooleanSetting(
       showRecoveryTools,
       'showRecoveryTools',
-      '卡片已显示「找回流港图片」和「导入原图」',
-      '卡片已隐藏「找回流港图片」和「导入原图」',
+      '卡片已显示「找回图片」和「导入原图」',
+      '卡片已隐藏「找回图片」和「导入原图」',
     );
   });
   enableSmartRetry.addEventListener('change', () => {
@@ -1371,7 +1371,7 @@ export function createToolPanel({ api, store, notify }) {
   const recoveryField = field('卡片显示找回图片和导入原图', showRecoveryTools);
   recoveryField.classList.add('stia-switch-field', 'stia-switch-field--row');
   const recoveryDescription = document.createElement('small');
-  recoveryDescription.textContent = '默认关闭。打开后，免服务端直连的卡片「更多」里会出现「导入原图」，流港预设还会出现「找回流港图片」；两者都不会重新生图';
+  recoveryDescription.textContent = '默认关闭。打开后，免服务端直连的卡片「更多」里会出现「导入原图」，Latent 和流港预设还会出现对应的找回按钮；两者都不会重新生图';
   recoveryField.querySelector('span')?.append(recoveryDescription);
 
   const appearanceSection = document.createElement('section');

@@ -275,7 +275,7 @@ test('NAI 中转站使用 Bearer Key、原生请求体并解析 ZIP 响应', asy
   assert.equal(result.seed, 7);
 });
 
-test('Latent 独立预设只发送一次兼容请求，解压返回的 PNG 并写入原卡片', async t => {
+test('Latent 旧预设自动改用原生队列、接收原图并支持只读找回', async t => {
   const { createDirectApiClient } = await import('../../src/ui/api/direct-client.js');
   const { createMemoryGalleryMetadataStore } = await import('../../src/ui/api/gallery-metadata-store.js');
   const tag = { tagId: 'latent-tag', prompt: '水彩', ordinal: 0, attempts: [], resultIds: [] };
@@ -293,25 +293,59 @@ test('Latent 独立预设只发送一次兼容请求，解压返回的 PNG 并�
       uploads.push(JSON.parse(options.body));
       return Response.json({ path: 'user/images/latent.png' });
     }
-    requests.push({ url, body: JSON.parse(options.body), authorization: options.headers.Authorization });
-    if (requests.length > 1) return Response.json({ message: 'timeout' }, { status: 504 });
-    return new Response(storedZip('image_0.png', Buffer.from(PNG_BASE64, 'base64'), 8),
-      { headers: { 'Content-Type': 'application/zip' } });
+    requests.push({ url, method: options.method, body: options.body && JSON.parse(options.body),
+      authorization: options.headers.Authorization, key: options.headers['Idempotency-Key'] });
+    if (url.endsWith('/generate/status')) return Response.json({ workersOnline: 1 });
+    if (url.endsWith('/generate')) {
+      if (requests.length > 2) return Response.json({ message: 'timeout' }, { status: 504 });
+      return Response.json({ id: 'job-1', status: 'queued', queuePosition: 2 }, { status: 202 });
+    }
+    if (url.endsWith('/generate/job-1')) return Response.json({ id: 'job-1', status: 'succeeded', artworkId: 'pic-1' });
+    return new Response(Buffer.from(PNG_BASE64, 'base64'), { headers: { 'Content-Type': 'image/png' } });
   });
   await client.updateSettings({ enableSmartRetry: true });
   const preset = await client.createPreset({ template: 'latent', name: 'Latent' });
-  await client.updatePreset(preset.id, { apiKey: 'latent-key', extraBody: { num_inference_steps: 6, seed: 0 } });
+  await client.updatePreset(preset.id, { apiKey: 'latent-key', generationPath: '/api/novelai/ai/generate-image', extraBody: { num_inference_steps: 6, seed: 0 } });
   const input = { tagId: tag.tagId, prompt: tag.prompt, requestMode: 'manual',
     parameters: { quality: 'max', count: 3, ratio: 'landscape' } };
   const done = await client.generate({ ...input, attemptId: 'one' });
   assert.equal(done.status, 'succeeded');
-  assert.deepEqual(requests, [{ url: 'https://latent.moe/api/novelai/ai/generate-image',
-    authorization: 'Bearer latent-key', body: { input: '水彩', model: 'nai-diffusion-4-5-full',
-      parameters: { width: 1536, height: 928, steps: 6, seed: 0, sampler: 'k_euler' } } }]);
+  assert.deepEqual(requests.map(r => r.url), ['/api/generate/status', '/api/generate',
+    '/api/generate/job-1', '/api/media/pic-1'].map(path => 'https://latent.moe' + path));
+  assert.ok(requests.every(r => r.authorization === 'Bearer latent-key'));
+  assert.ok(requests[1].key);
+  assert.deepEqual(requests[1].body, { prompt: '水彩', resolution: 'landscape', steps: 6, seed: 0 });
+  assert.equal(done.latentArtworkId, 'pic-1');
+  assert.equal(done.latentJobId, 'job-1');
   assert.equal(uploads[0].image, PNG_BASE64);
   assert.equal(tag.latestResultId, done.resultIds[0]);
   assert.equal(done.parameters.size, '1536x928');
   await assert.rejects(client.generate({ ...input, attemptId: 'long', prompt: '花'.repeat(2001) }), /2000/);
   await assert.rejects(client.generate({ ...input, attemptId: 'two' }), /私人作品库/);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.filter(r => r.method === 'POST').length, 2);
+  const before = requests.length;
+  await client.generate({ ...input, attemptId: 'recover', recoveryTaskId: 'job:job-1' });
+  await client.generate({ ...input, attemptId: 'link', recoveryTaskId: 'art:pic-2' });
+  assert.deepEqual(requests.slice(before).map(r => r.method + ' ' + new URL(r.url).pathname),
+    ['GET /api/generate/job-1', 'GET /api/media/pic-1', 'GET /api/media/pic-2']);
+});
+
+test('Latent 无可用节点不提交，断流只读原作品，找回链接仅限本域', async t => {
+  const { generateLatentImage, latentRecoveryId } = await import('../../src/ui/api/latent-direct.js');
+  const { LATENT_PRESET } = await import('../../src/ui/api/moss-image.js');
+  assert.equal(latentRecoveryId('https://latent.moe/artwork/ab-12?x=1'), 'art:ab-12');
+  assert.equal(latentRecoveryId('https://other.example/artwork/ab'), '');
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push(options.method + ' ' + new URL(url).pathname);
+    if (url.endsWith('/status')) return Response.json({ workersOnline: 0 });
+    if (url.includes('/api/media/')) throw new TypeError('disconnected');
+    return new Response(Buffer.from(PNG_BASE64, 'base64'));
+  });
+  const params = { preset: LATENT_PRESET, settings: {}, apiKey: 'key', prompt: '海边' };
+  await assert.rejects(generateLatentImage(params), /未提交/);
+  await assert.rejects(generateLatentImage({ ...params, recoveryId: '../oops' }), /找回/);
+  const images = await generateLatentImage({ ...params, recoveryId: 'art:pic' });
+  assert.equal(images[0].sourceType, 'bytes');
+  assert.deepEqual(calls, ['GET /api/generate/status', 'GET /api/media/pic', 'GET /media/pic']);
 });

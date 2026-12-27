@@ -10,6 +10,8 @@ import { extension_settings, getContext } from '../../../extensions.js';
 import { accountStorage } from '../../../util/AccountStorage.js';
 import { createStCompat } from './src/ui/compat/st-api.js';
 import { createApiClient } from './src/ui/api/client.js';
+import { isLatentUrl, isMossPreset } from './src/ui/api/moss-image.js';
+import { latentRecoveryId } from './src/ui/api/latent-direct.js';
 import { isFluxPortPreset } from './src/ui/api/openai-direct.js';
 import { createStore } from './src/ui/state/store.js';
 import { createAutoQueue } from './src/ui/state/auto-queue.js';
@@ -85,8 +87,23 @@ const actions = {
     && api.mode() === 'direct' && store.state.settings.generationProvider !== 'novelai',
   canRecover: () => store.state.settings.showRecoveryTools === true
     && api.mode() === 'direct' && store.state.settings.generationProvider !== 'novelai'
-    && isFluxPortPreset(store.state.preset),
+    && (isMossPreset(store.state.preset) && isLatentUrl(store.state.preset?.baseUrl)
+      ? 'latent' : isFluxPortPreset(store.state.preset)),
   recover: tag => {
+    const preset = store.state.preset;
+    if (isMossPreset(preset) && isLatentUrl(preset.baseUrl)) {
+      const last = store.state.tagStates.get(tag.tagId)?.attempts?.find(item =>
+        item.presetId === preset.id && (item.latentArtworkId || item.latentJobId));
+      const ref = last?.latentArtworkId || (last?.latentJobId ? 'job:' + last.latentJobId : '');
+      const value = window.prompt('粘贴 Latent 作品链接或作品 ID。若已填入原任务，直接确认即可。只读取，不重新生图。', ref);
+      if (!value?.trim()) return;
+      const recoveryTaskId = latentRecoveryId(value);
+      if (!recoveryTaskId) {
+        compat.notify?.('warning', '请输入 Latent 作品链接、作品 ID 或 job:任务号。', '画笺 · 找回图片');
+        return;
+      }
+      return generate(tag, 'manual', { recoveryTaskId, provider: 'openai' });
+    }
     const taskId = window.prompt('粘贴流港「使用记录 → 详情」里的请求 ID（imgtask_ 开头）。只读取已生成的图片，不会重新生图；'
       + '读取时卡片会显示实时速度。')?.trim();
     if (!taskId) return;
