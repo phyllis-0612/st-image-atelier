@@ -1250,3 +1250,27 @@ test('找回与导入的卡片入口默认关闭，开关只接受布尔值并�
   assert.equal((await f.client.getSettings()).showRecoveryTools, true);
   assert.equal((await f.client.updateSettings({ showRecoveryTools: 'yes' })).showRecoveryTools, false);
 });
+
+test('图片链接下载断网后仅重下原链接并保存一次', async t => {
+  const f = await concurrentFixture(t);
+  const original = globalThis.fetch;
+  const link = 'https://images.example.org/image.png';
+  let posts = 0;
+  let downloads = 0;
+  globalThis.fetch = async (url, options) => {
+    if (url.startsWith('/api/')) return original(url, options);
+    if (url === link) {
+      assert.equal(options.method ?? 'GET', 'GET');
+      if (++downloads === 1) throw new TypeError('Network changed');
+      return new Response(Buffer.from(PNG_BASE64, 'base64'));
+    }
+    posts++;
+    return response(200, { data: [{ url: link }] });
+  };
+  const attempt = await f.runner.generate(f.tag, 'manual');
+  assert.equal(attempt.status, 'succeeded');
+  assert.equal(posts, 1);
+  assert.equal(downloads, 2);
+  assert.equal(f.uploadBodies.length, 1);
+  assert.equal(f.uploadBodies[0].image, PNG_BASE64);
+});

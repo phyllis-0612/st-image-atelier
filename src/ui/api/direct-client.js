@@ -1,3 +1,4 @@
+import { waitForRetry } from '../../shared/generation-retry.js';
 import { generationWaitMessage } from '../../shared/generation-timeout.js';
 import { normalizeBackupSettings } from '../../shared/backup-generation.js';
 import {
@@ -466,6 +467,21 @@ export function createDirectApiClient({
 
   async function bytesFromSource(source, signal) {
     if (source.sourceType === 'bytes' && source.value instanceof Uint8Array) return source.value;
+    // Prefer the authenticated fallback immediately when a signed link fails.
+    const delays = [1500, 5000, 15000];
+    for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw signal.reason;
+      try {
+        return await downloadOnce(source, signal);
+      } catch (error) {
+        if (source.fallback || signal?.aborted || attempt >= delays.length
+          || !(error.retryable || [408, 429, 500, 502, 503, 504].includes(error.status))) throw error;
+        await waitForRetry(delays[attempt], signal);
+      }
+    }
+  }
+
+  async function downloadOnce(source, signal) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('timeout')), namespace.settings.downloadTimeoutMs);
     const abort = () => controller.abort(signal.reason);

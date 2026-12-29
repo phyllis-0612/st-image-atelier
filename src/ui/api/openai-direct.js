@@ -160,6 +160,23 @@ function mapStatus(status, bodyText) {
 // returned at once: some gateways keep the connection open after the last byte, and `response.text()`
 // would then wait for an end of stream that never comes. Strings and brackets are tracked across
 // chunks so a multi-megabyte Base64 body is neither re-scanned nor re-parsed.
+// Only salvage complete image bytes. A valid header alone also matches truncated files.
+function intactInlineImage(text) {
+  const match = /"b64_json"\s*:\s*"([^"]+)/.exec(text);
+  if (!match) return null;
+  const image = inspectBase64Image(match[1].replaceAll('\\/', '/'));
+  if (!image) return null;
+  const { base64, byteSize, type } = image;
+  const tail = atob(base64.slice(-24));
+  if (type.extension === 'png' && tail.endsWith('\x00\x00\x00\x00IEND\xaeB\x60\x82')) return base64;
+  if (type.extension === 'jpg' && tail.endsWith('\xff\xd9')) return base64;
+  if (type.extension === 'webp') {
+    const header = Uint8Array.from(atob(base64.slice(0, 16)), c => c.charCodeAt(0));
+    if (new DataView(header.buffer).getUint32(4, true) + 8 === byteSize) return base64;
+  }
+  return null;
+}
+
 async function readJsonBody(response, onReceive, sink = {}) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -208,6 +225,12 @@ async function readJsonBody(response, onReceive, sink = {}) {
       if (done) throw Object.assign(new SyntaxError('incomplete json'), { text: chunks.join('').slice(0, 6000) });
       onReceive?.(bytes, dataAt);
     }
+  } catch (error) {
+    if (sink.salvage && started && !finished && (error?.name !== 'SyntaxError' || error.message === 'incomplete json')) {
+      const image = intactInlineImage(chunks.join(''));
+      if (image) return { payload: { data: [{ b64_json: image }] }, bytes, dataAt };
+    }
+    throw error;
   } finally {
     // A stalled connection must not hold up the result while cancellation settles.
     if (!finished) onReceive?.(bytes, dataAt);
@@ -230,7 +253,7 @@ export async function fetchJson(url, options, timeoutMs, wait = {}) {
   let dataStartedAt = 0;
   let stalled = false;
   let watchdog;
-  const sink = {};
+  const sink = { salvage: wait.neverResend && !externalSignal?.aborted && wait.singleImage !== false };
   const samples = []; // [time, bytes] for the recent transfer speed
   const speed = () => {
     const now = Date.now();
@@ -276,8 +299,9 @@ export async function fetchJson(url, options, timeoutMs, wait = {}) {
       let body;
       try {
         body = await readJsonBody(response, report, sink);
+        if (externalSignal?.aborted) throw externalSignal.reason;
       } catch (error) {
-        if (!(error instanceof SyntaxError)) throw error;
+        if (!(error instanceof SyntaxError) || error.message === 'incomplete json' && dataStartedAt) throw error;
         throw imageError('UPSTREAM_RESPONSE_INVALID', `上游返回的不是完整的 JSON；上游响应：${responseDiagnostic(error.text || '', key)}`);
       }
       wait.onTiming?.({ headersMs: body.dataAt - startedAt, receiveMs: Date.now() - body.dataAt, bytes: body.bytes });
@@ -311,9 +335,13 @@ export async function fetchJson(url, options, timeoutMs, wait = {}) {
       const message = (dataStartedAt
         ? `中转站已应答，但图片数据没有收完（${seconds} 秒收到 ${megabytes} MB 后中断）。`
         : `中转站已接单，但连接在等待出图 ${seconds} 秒后中断，没有收到图片数据。`)
-        + '当前无法确认生成结果，请先到中转站后台查看，不要急着重绘';
-      throw new DirectError(controller.signal.aborted ? 'UPSTREAM_TIMEOUT' : 'DIRECT_FETCH_BLOCKED',
+        + '未能取回完整图片。重试可能再次扣费，不要急着重绘';
+      const error = new DirectError(controller.signal.aborted ? 'UPSTREAM_TIMEOUT' : 'DIRECT_FETCH_BLOCKED',
         message, controller.signal.aborted ? 504 : 0, false, message);
+      // Keep just the receipt identifier, never the raw response in errors.
+      error.receiptId = /"(?:task_id|taskId)"\s*:\s*"([\w-][\w.:-]{0,255})"/.exec(sink.head || '')?.[1]
+        || /"id"\s*:\s*"(imgtask_[\w-]{1,120})"/.exec(sink.head || '')?.[1];
+      throw error;
     }
     if (controller.signal.aborted) {
       throw new DirectError('UPSTREAM_TIMEOUT', '请求已超时或取消', 504, true);
@@ -388,8 +416,9 @@ function taskReader({ apiKey, onReceive, stallMs }) {
         }, 0, track(result ? 'result' : 'poll', touch));
       } catch (caught) {
         const error = noteStall(caught);
-        if (!result || signal?.aborted || attempt >= 2 || !error.retryable
+        if (signal?.aborted || attempt >= 2 || !error.retryable
           || !['DIRECT_FETCH_BLOCKED', 'UPSTREAM_TIMEOUT'].includes(error.code)) throw error;
+        if (!error.stalled) await waitForRetry([250, 5000][attempt], signal);
       }
     }
   };
@@ -528,11 +557,12 @@ export async function generateImages({
       headers: { 'Content-Type': 'application/json', ...authorization(apiKey) },
       body: JSON.stringify(payloadBody),
       signal,
-    }, preset.timeoutMs, { keepWaiting, onTimeout, neverResend: true, ...track('generate') });
+    }, preset.timeoutMs, { keepWaiting, onTimeout, neverResend: true, singleImage: Number(payloadBody.n ?? 1) === 1, ...track('generate') });
   };
   let compatibilityRetry;
   try {
     let rereading = false;
+    let interrupted = false;
     let payload;
     try {
       payload = await runGenerationWithRetry({
@@ -550,11 +580,12 @@ export async function generateImages({
         },
       });
     } catch (caught) {
-      if (!caught?.stalled) throw caught;
+      if (signal?.aborted || (!caught?.stalled && !caught?.receiptId)) throw caught;
+      interrupted = !caught.stalled;
       // The answer stalled part-way. If its opening lines name the task, read that task again on a
       // new connection; the generation request itself is never repeated.
       noteStall(caught);
-      const taskId = /"(?:task_id|taskId|id)"\s*:\s*"(imgtask_[a-z0-9_-]{1,120})"/i.exec(caught.head || '')?.[1];
+      const taskId = caught.receiptId || /"(?:task_id|taskId|id)"\s*:\s*"(imgtask_[a-z0-9_-]{1,120})"/i.exec(caught.head || '')?.[1];
       delete caught.head;
       if (!taskId) {
         caught.message += '。可到中转站后台复制任务 ID 后点「找回流港图片」，或下载原图后点「导入原图」';
@@ -566,7 +597,7 @@ export async function generateImages({
     const timeoutMs = Number(preset.timeoutMs) || 180_000;
     const sources = await resolveImageResponse(payload, {
       endpoint, apiKey, signal, preferInline: body.response_format === 'b64_json',
-      onPolling: message => onPolling?.(rereading ? '回包传输停滞，正在换一条连接读取原任务（不重新生图）' : message),
+      onPolling: message => onPolling?.(interrupted ? '网络中断，正在读取原任务（不重新生图）' : rereading ? '回包传输停滞，正在换一条连接读取原任务（不重新生图）' : message),
       deadline: rereading ? Date.now() + 180_000 : submittedAt + timeoutMs,
       keepWaiting, onDeadline: () => onTimeout?.(timeoutMs),
       makeError: imageError,

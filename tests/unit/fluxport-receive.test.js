@@ -417,3 +417,34 @@ test('站方把同步请求转成后台任务时照常跟进；只有链接时�
   assert.equal(sources[0].value, PNG_BASE64);
   assert.deepEqual(calls, ['POST /v1/images/generations', 'GET /v1/images/tasks/imgtask_1']);
 });
+
+test('切网或提前 EOF 后只读原任务，绝不重发生图', async t => {
+  const before = globalThis.fetch;
+  t.after(() => { globalThis.fetch = before; });
+  for (const mode of [{ fail: true }, { close: true }]) {
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push(init.method);
+      if (init.method === 'POST') return streamed([stalledSync], mode);
+      assert.equal(new URL(url).pathname, '/v1/images/tasks/imgtask_abc');
+      return Response.json(inline);
+    };
+    const result = await generateImages({
+      preset: preset({ extraBody: { async: false } }), apiKey: 'test-key', prompt: 'cat',
+      parameters: {}, settings: { enableSmartRetry: true },
+    });
+    assert.equal(result[0].value, PNG_BASE64);
+    assert.deepEqual(calls, ['POST', 'GET']);
+  }
+});
+
+test('JSON 尾部断开只保留完整 PNG，不保存半张图', async t => {
+  const before = globalThis.fetch;
+  t.after(() => { globalThis.fetch = before; });
+  const request = value => {
+    globalThis.fetch = async () => streamed(['{"data":[{"b64_json":"' + value], { fail: true });
+    return fetchJson(endpoint, { method: 'POST' }, 1000, { streamBody: true, neverResend: true });
+  };
+  assert.equal((await request(PNG_BASE64)).data[0].b64_json, PNG_BASE64);
+  await assert.rejects(request(PNG_BASE64.slice(0, -12)), /没有收完/);
+});
