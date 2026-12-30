@@ -99,3 +99,30 @@ test('调整后重绘入口受总开关控制，并以上次实际提示词快�
   assert.equal(contexts[0].prompt, 'last actual prompt');
   assert.equal(contexts[0].negativePrompt, 'last actual negative');
 });
+
+test('手机键盘缩小、平移视口时重绘窗口跟随，关闭后停止监听', async t => {
+  withDom(t);
+  window.matchMedia = () => ({ matches: true });
+  const viewport = Object.assign(new window.EventTarget(), {
+    width: 375, height: 667, offsetTop: 0, offsetLeft: 0,
+  });
+  window.visualViewport = viewport;
+  const dialog = createPromptOverrideDialog();
+  const pending = dialog.open({ prompt: '画'.repeat(20000), provider: 'novelai' });
+  const close = dialog.root.querySelector('[aria-label="关闭"]');
+  assert.equal(document.activeElement, close);
+  assert.equal(dialog.root.style.height, '667px');
+  viewport.height = 280;
+  viewport.dispatchEvent(new window.Event('resize'));
+  viewport.offsetTop = 95;
+  viewport.dispatchEvent(new window.Event('scroll'));
+  assert.equal(dialog.root.style.height, '280px');
+  assert.equal(dialog.root.style.top, '95px');
+  close.click();
+  assert.equal(await pending, null);
+  assert.equal(dialog.root.hidden, true);
+  assert.equal(document.body.classList.contains('stia-modal-open'), false);
+  const reopened = dialog.open({ prompt: 'test' });
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+  assert.equal(await reopened, null);
+});

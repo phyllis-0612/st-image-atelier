@@ -1177,7 +1177,14 @@
 
 .stia-prompt-override {
   position: fixed;
-  inset: 0;
+  inset: 0 auto auto 0;
+  margin: 0;
+  border: 0;
+  box-sizing: border-box;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   z-index: 2147482990;
   display: grid;
   place-items: center;
@@ -1190,15 +1197,39 @@
 
 .stia-prompt-override__panel {
   display: grid;
-  gap: 13px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  gap: 10px;
   width: min(620px, 100%);
-  max-height: calc(100dvh - 32px);
+  max-height: 100%;
   overflow: auto;
   padding: 18px;
   background: var(--stia-panel);
   border: 1px solid var(--stia-border);
   border-radius: 14px;
   box-shadow: 0 24px 80px rgb(0 0 0 / 42%);
+}
+
+.stia-prompt-override__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.stia-prompt-override__header button {
+  min-width: 40px;
+  min-height: 40px;
+  font-size: 22px;
+}
+
+.stia-prompt-override__content {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .stia-prompt-override__panel h3,
@@ -1401,8 +1432,9 @@
 
   .stia-prompt-override__panel {
     width: 100%;
-    max-height: 92dvh;
-    padding: 16px;
+    max-height: 100%;
+    padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
     border-width: 1px 0 0;
     border-radius: 14px 14px 0 0;
   }
@@ -2015,4 +2047,9 @@
 .stia-gallery-heading strong {
   /* 标题前的旧图形符号不再需要。 */
   word-spacing: -0.3em;
+}
+
+
+@media (pointer: coarse) {
+  .stia-prompt-override textarea { font-size: 16px; }
 }

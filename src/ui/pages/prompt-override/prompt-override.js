@@ -33,6 +33,7 @@ export function createPromptOverrideDialog() {
   const overlay = document.createElement('div');
   overlay.className = 'stia-prompt-override';
   overlay.hidden = true;
+  if (overlay.showPopover) overlay.setAttribute('popover', 'manual');
   const panel = document.createElement('section');
   panel.className = 'stia-prompt-override__panel';
   panel.setAttribute('role', 'dialog');
@@ -59,22 +60,47 @@ export function createPromptOverrideDialog() {
   const cancel = action('取消');
   const submit = action('用此提示词生成', 'stia-button--primary');
   buttons.append(cancel, submit);
-  panel.append(heading, hint, field('本次提示词', prompt), negativeField, error, buttons);
+  const header = document.createElement('div');
+  header.className = 'stia-prompt-override__header';
+  const close = action('×');
+  close.setAttribute('aria-label', '关闭');
+  header.append(heading, close);
+  const content = document.createElement('div');
+  content.className = 'stia-prompt-override__content';
+  content.append(hint, field('本次提示词', prompt), negativeField, error);
+  panel.append(header, content, buttons);
   overlay.append(panel);
   document.body.append(overlay);
 
   let resolvePending = null;
   let currentProvider = 'openai';
 
+  // Mobile keyboards can both shrink and pan the visible viewport.
+  const viewport = window.visualViewport;
+  function fit() {
+    if (overlay.hidden) return;
+    Object.assign(overlay.style, {
+      top: (viewport?.offsetTop || 0) + 'px',
+      left: (viewport?.offsetLeft || 0) + 'px',
+      width: (viewport?.width || window.innerWidth) + 'px',
+      height: (viewport?.height || window.innerHeight) + 'px',
+    });
+  }
+
   function finish(value) {
     if (!resolvePending) return;
     const resolve = resolvePending;
     resolvePending = null;
+    viewport?.removeEventListener('resize', fit);
+    viewport?.removeEventListener('scroll', fit);
+    window.removeEventListener('resize', fit);
+    overlay.hidePopover?.();
     overlay.hidden = true;
     document.body.classList.remove('stia-modal-open');
     resolve(value);
   }
 
+  close.addEventListener('click', () => finish(null));
   cancel.addEventListener('click', () => finish(null));
   overlay.addEventListener('click', event => {
     if (event.target === overlay) finish(null);
@@ -90,6 +116,7 @@ export function createPromptOverrideDialog() {
     } catch (validationError) {
       error.textContent = validationError.message;
       error.hidden = false;
+      content.scrollTop = content.scrollHeight;
     }
   });
 
@@ -103,7 +130,14 @@ export function createPromptOverrideDialog() {
     error.hidden = true;
     overlay.hidden = false;
     document.body.classList.add('stia-modal-open');
-    prompt.focus();
+    overlay.showPopover?.();
+    viewport?.addEventListener('resize', fit);
+    viewport?.addEventListener('scroll', fit);
+    window.addEventListener('resize', fit);
+    fit();
+    content.scrollTop = 0;
+    const target = window.matchMedia?.('(pointer: coarse)')?.matches ? close : prompt;
+    target.focus({ preventScroll: true });
     return new Promise(resolve => { resolvePending = resolve; });
   }
 
